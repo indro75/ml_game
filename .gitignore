@@ -1,0 +1,8 @@
+# Auto-downloaded MediaPipe model
+hand_landmarker.task
+
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
