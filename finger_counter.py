@@ -1,7 +1,11 @@
+import csv
 import math
 import re
 import time
 import urllib.request
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -10,6 +14,9 @@ import numpy as np
 
 BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 FACES_DIR = BASE_DIR / "faces"
+LOGS_DIR = BASE_DIR / "logs"
+ENTRY_FACES_DIR = LOGS_DIR / "faces"
+ENTRIES_CSV_PATH = LOGS_DIR / "entries.csv"
 
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -33,6 +40,11 @@ FACE_COSINE_THRESHOLD = 0.363
 MAX_REFERENCE_DIM = 1280
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
+# Entry logging parameters
+KNOWN_CONFIRM_FRAMES = 3
+UNKNOWN_CONFIRM_FRAMES = 8
+REENTRY_ABSENCE_SEC = 10.0
+
 # (MCP, PIP, DIP, TIP) landmark indices for Index, Middle, Ring, Pinky
 FINGER_JOINTS = (
     (5, 6, 7, 8),
@@ -40,6 +52,222 @@ FINGER_JOINTS = (
     (13, 14, 15, 16),
     (17, 18, 19, 20),
 )
+
+
+@dataclass
+class FaceTrack:
+    track_id: int
+    feature: np.ndarray
+    name: str
+    score: float
+    last_seen: float
+    seen_frames: int = 1
+    logged_as: str | None = None
+
+
+@dataclass
+class EntryRecord:
+    timestamp: str
+    name: str
+    score: float
+    fingers: int
+    image_rel_path: str
+
+
+class EntryTracker:
+    """Tracks faces entering the camera and logs each visit once per absence window."""
+
+    def __init__(
+        self,
+        face_recognizer: cv2.FaceRecognizerSF,
+        logs_dir: Path = LOGS_DIR,
+        reentry_absence_sec: float = REENTRY_ABSENCE_SEC,
+        known_confirm_frames: int = KNOWN_CONFIRM_FRAMES,
+        unknown_confirm_frames: int = UNKNOWN_CONFIRM_FRAMES,
+    ) -> None:
+        self.face_recognizer = face_recognizer
+        self.logs_dir = logs_dir
+        self.entry_faces_dir = logs_dir / "faces"
+        self.entries_csv_path = logs_dir / "entries.csv"
+        self.reentry_absence_sec = reentry_absence_sec
+        self.known_confirm_frames = known_confirm_frames
+        self.unknown_confirm_frames = unknown_confirm_frames
+        self.tracks: list[FaceTrack] = []
+        self._next_id = 1
+        self.recent_entries: deque[EntryRecord] = deque(maxlen=4)
+
+    def _expire_old_tracks(self, now: float) -> None:
+        self.tracks = [
+            t for t in self.tracks if (now - t.last_seen) <= self.reentry_absence_sec
+        ]
+
+    def _find_matching_track(
+        self,
+        feature: np.ndarray,
+        name: str,
+        used_ids: set[int],
+    ) -> FaceTrack | None:
+        best_track: FaceTrack | None = None
+        best_sim = -1.0
+
+        for track in self.tracks:
+            if track.track_id in used_ids:
+                continue
+            if name != "Unknown" and track.name == name:
+                return track
+            sim = self.face_recognizer.match(
+                feature, track.feature, cv2.FaceRecognizerSF_FR_COSINE
+            )
+            if sim >= FACE_COSINE_THRESHOLD and sim > best_sim:
+                best_sim = sim
+                best_track = track
+
+        return best_track
+
+    def _write_entry(
+        self,
+        clean_frame: np.ndarray,
+        face_row: np.ndarray,
+        name: str,
+        score: float,
+        fingers: int,
+    ) -> EntryRecord:
+        dt = datetime.now()
+        date_folder = self.entry_faces_dir / dt.strftime("%Y-%m-%d")
+        date_folder.mkdir(parents=True, exist_ok=True)
+
+        safe_label = sanitize_person_name(name).replace(" ", "_") or "Unknown"
+        crop = crop_face(clean_frame, face_row)
+        img_name = f"{dt.strftime('%H%M%S')}_{dt.microsecond // 1000:03d}_{safe_label}.jpg"
+        img_path = date_folder / img_name
+        cv2.imwrite(str(img_path), crop)
+
+        try:
+            rel_path = img_path.relative_to(self.logs_dir.parent).as_posix()
+        except ValueError:
+            rel_path = img_path.as_posix()
+
+        timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S")
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        write_header = not self.entries_csv_path.exists()
+        with self.entries_csv_path.open("a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if write_header:
+                writer.writerow(["timestamp", "name", "confidence", "fingers", "face_image"])
+            writer.writerow([
+                timestamp_str,
+                name,
+                f"{score:.3f}" if name != "Unknown" else "",
+                fingers,
+                rel_path,
+            ])
+
+        record = EntryRecord(
+            timestamp=dt.strftime("%H:%M:%S"),
+            name=name,
+            score=score,
+            fingers=fingers,
+            image_rel_path=rel_path,
+        )
+        self.recent_entries.appendleft(record)
+
+        conf_note = f" ({score:.2f})" if name != "Unknown" else ""
+        print(f"[{timestamp_str}] Entered: {name}{conf_note} -> {rel_path}")
+        return record
+
+    def update(
+        self,
+        clean_frame: np.ndarray,
+        detections: list[tuple[np.ndarray, np.ndarray, str, float]],
+        total_fingers: int,
+        now: float | None = None,
+    ) -> list[EntryRecord]:
+        """Update active tracks and return any newly logged entries from this frame."""
+        now = time.monotonic() if now is None else now
+        self._expire_old_tracks(now)
+
+        new_entries: list[EntryRecord] = []
+        used_ids: set[int] = set()
+
+        for face_row, feature, name, score in detections:
+            track = self._find_matching_track(feature, name, used_ids)
+            if track is None:
+                track = FaceTrack(
+                    track_id=self._next_id,
+                    feature=feature,
+                    name=name,
+                    score=score,
+                    last_seen=now,
+                )
+                self._next_id += 1
+                self.tracks.append(track)
+            else:
+                track.last_seen = now
+                track.seen_frames += 1
+                track.feature = feature
+                if name != "Unknown":
+                    track.name = name
+                    track.score = score
+
+            used_ids.add(track.track_id)
+
+            # Confirm stability before logging; also re-log if an Unknown face resolves to a known name
+            if track.logged_as is None:
+                needed = (
+                    self.known_confirm_frames
+                    if track.name != "Unknown"
+                    else self.unknown_confirm_frames
+                )
+                if track.seen_frames >= needed:
+                    track.logged_as = track.name
+                    new_entries.append(
+                        self._write_entry(
+                            clean_frame, face_row, track.name, track.score, total_fingers
+                        )
+                    )
+            elif track.logged_as == "Unknown" and track.name != "Unknown":
+                track.logged_as = track.name
+                new_entries.append(
+                    self._write_entry(
+                        clean_frame, face_row, track.name, track.score, total_fingers
+                    )
+                )
+
+        return new_entries
+
+    def record_enrollment(
+        self,
+        clean_frame: np.ndarray,
+        face_row: np.ndarray,
+        feature: np.ndarray,
+        name: str,
+        total_fingers: int = 0,
+        now: float | None = None,
+    ) -> EntryRecord:
+        """Update matching track with newly enrolled name and log the entry immediately."""
+        now = time.monotonic() if now is None else now
+        self._expire_old_tracks(now)
+
+        track = self._find_matching_track(feature, name, set())
+        if track is None:
+            track = FaceTrack(
+                track_id=self._next_id,
+                feature=feature,
+                name=name,
+                score=1.0,
+                last_seen=now,
+                seen_frames=self.known_confirm_frames,
+            )
+            self._next_id += 1
+            self.tracks.append(track)
+        else:
+            track.name = name
+            track.score = 1.0
+            track.feature = feature
+            track.last_seen = now
+
+        track.logged_as = name
+        return self._write_entry(clean_frame, face_row, name, 1.0, total_fingers)
 
 
 def ensure_model(model_path: Path, url: str) -> Path:
@@ -183,6 +411,24 @@ def sanitize_person_name(name: str) -> str:
     return re.sub(r"\s+", " ", cleaned)
 
 
+def crop_face(
+    clean_frame: np.ndarray, face_row: np.ndarray, padding: float = 0.5
+) -> np.ndarray:
+    """Extract a padded BGR crop around a detected face bounding box."""
+    x, y, w, h = face_row[:4].astype(int)
+    frame_h, frame_w = clean_frame.shape[:2]
+    pad_x = int(w * padding)
+    pad_y = int(h * padding)
+
+    x1 = max(0, x - pad_x)
+    y1 = max(0, y - pad_y)
+    x2 = min(frame_w, x + w + pad_x)
+    y2 = min(frame_h, y + h + pad_y)
+    if x2 <= x1 or y2 <= y1:
+        return clean_frame
+    return clean_frame[y1:y2, x1:x2]
+
+
 def save_enrolled_face(
     faces_dir: Path,
     person_name: str,
@@ -190,17 +436,7 @@ def save_enrolled_face(
     face_row: np.ndarray,
 ) -> Path:
     """Save a padded face crop under faces/<person_name>/ for future runs."""
-    x, y, w, h = face_row[:4].astype(int)
-    frame_h, frame_w = clean_frame.shape[:2]
-    pad_x = int(w * 0.5)
-    pad_y = int(h * 0.5)
-
-    x1 = max(0, x - pad_x)
-    y1 = max(0, y - pad_y)
-    x2 = min(frame_w, x + w + pad_x)
-    y2 = min(frame_h, y + h + pad_y)
-    crop = clean_frame[y1:y2, x1:x2]
-
+    crop = crop_face(clean_frame, face_row)
     person_dir = faces_dir / person_name
     person_dir.mkdir(parents=True, exist_ok=True)
     ms = int((time.time() % 1) * 1000)
@@ -237,6 +473,7 @@ def draw_hud(
     frame: np.ndarray,
     total_fingers: int,
     face_names: list[str],
+    recent_entries: deque[EntryRecord],
     status_msg: str,
 ) -> None:
     height, width = frame.shape[:2]
@@ -247,11 +484,44 @@ def draw_hud(
         f"Fingers: {total_fingers}  |  Faces: {faces_text}",
         (20, 42),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.9,
+        0.85,
         (255, 255, 255),
         2,
         cv2.LINE_AA,
     )
+
+    if recent_entries:
+        panel_w = min(280, max(200, width // 3))
+        panel_h = 30 + len(recent_entries) * 22
+        x1 = max(0, width - panel_w - 15)
+        y1 = 15
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (x1, y1), (width - 15, y1 + panel_h), (20, 20, 20), -1)
+        cv2.addWeighted(overlay, 0.65, frame, 0.35, 0, frame)
+
+        cv2.putText(
+            frame,
+            "Recent Entries:",
+            (x1 + 10, y1 + 20),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            (180, 220, 255),
+            1,
+            cv2.LINE_AA,
+        )
+        for i, entry in enumerate(recent_entries):
+            line = f"{entry.timestamp}  {entry.name}"
+            color = (120, 255, 140) if entry.name != "Unknown" else (120, 200, 255)
+            cv2.putText(
+                frame,
+                line,
+                (x1 + 10, y1 + 42 + i * 22),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.5,
+                color,
+                1,
+                cv2.LINE_AA,
+            )
 
     footer = "[E] Enroll face   [Q / Esc] Quit"
     if status_msg:
@@ -313,6 +583,7 @@ def main() -> None:
     )
     face_recognizer = cv2.FaceRecognizerSF.create(model=str(sface_model), config="")
     gallery = load_face_gallery(FACES_DIR, face_detector, face_recognizer)
+    entry_tracker = EntryTracker(face_recognizer)
 
     BaseOptions = mp.tasks.BaseOptions
     HandLandmarker = mp.tasks.vision.HandLandmarker
@@ -337,6 +608,7 @@ def main() -> None:
     enroll_frame: np.ndarray | None = None
     enroll_face_row: np.ndarray | None = None
     enroll_feature: np.ndarray | None = None
+    enroll_fingers = 0
     typed_name = ""
     status_msg = ""
     status_until = 0.0
@@ -357,7 +629,14 @@ def main() -> None:
                         if safe_name and enroll_feature is not None:
                             save_enrolled_face(FACES_DIR, safe_name, enroll_frame, enroll_face_row)
                             gallery.setdefault(safe_name, []).append(enroll_feature)
-                            status_msg = f"Enrolled: {safe_name}"
+                            entry_tracker.record_enrollment(
+                                enroll_frame,
+                                enroll_face_row,
+                                enroll_feature,
+                                safe_name,
+                                enroll_fingers,
+                            )
+                            status_msg = f"Enrolled & noted: {safe_name}"
                         else:
                             status_msg = "Invalid empty name"
                         status_until = time.monotonic() + 3.0
@@ -379,10 +658,12 @@ def main() -> None:
 
                 # 1. Face detection & recognition
                 faces = detect_faces(face_detector, clean_frame)
+                detected_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
                 detected_names: list[str] = []
                 for face_row in faces:
                     feature = extract_face_feature(face_recognizer, clean_frame, face_row)
                     name, score = identify_face(face_recognizer, feature, gallery)
+                    detected_faces.append((face_row, feature, name, score))
                     detected_names.append(name)
                     draw_face_box(frame, face_row, name, score)
 
@@ -425,25 +706,40 @@ def main() -> None:
                             cv2.LINE_AA,
                         )
 
+                # 3. Record newly entered faces (name + snapshot) once stabilized
+                logged_now = entry_tracker.update(
+                    clean_frame, detected_faces, total_fingers
+                )
+                if logged_now:
+                    names_joined = ", ".join(entry.name for entry in logged_now)
+                    status_msg = f"Noted entry: {names_joined}"
+                    status_until = time.monotonic() + 3.0
+
                 active_status = status_msg if time.monotonic() < status_until else ""
-                draw_hud(frame, total_fingers, detected_names, active_status)
+                draw_hud(
+                    frame,
+                    total_fingers,
+                    detected_names,
+                    entry_tracker.recent_entries,
+                    active_status,
+                )
 
                 cv2.imshow("Finger & Face Recognition", frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
                     break
                 if key in (ord("e"), ord("E")):
-                    if len(faces) == 0:
+                    if len(detected_faces) == 0:
                         status_msg = "No face detected to enroll"
                         status_until = time.monotonic() + 2.5
                     else:
-                        # Pick the largest detected face
-                        best_face = max(faces, key=lambda r: r[2] * r[3])
+                        best_face, best_feat, _, _ = max(
+                            detected_faces, key=lambda item: item[0][2] * item[0][3]
+                        )
                         enroll_frame = clean_frame
                         enroll_face_row = best_face
-                        enroll_feature = extract_face_feature(
-                            face_recognizer, clean_frame, best_face
-                        )
+                        enroll_feature = best_feat
+                        enroll_fingers = total_fingers
                         typed_name = ""
                         enrolling = True
     finally:
