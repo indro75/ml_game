@@ -1,6 +1,6 @@
 # ml_game
 
-Real-time webcam **finger counter** and **face identity recognizer** built with OpenCV (`YuNet` + `SFace`) and MediaPipe (`HandLandmarker`).
+Real-time webcam **finger counter**, **face identity recognizer**, and **visitor entry logger** built with OpenCV (`YuNet` + `SFace`) and MediaPipe (`HandLandmarker`).
 
 ## Setup
 
@@ -11,8 +11,10 @@ python finger_counter.py
 
 The required models (`hand_landmarker.task`, `face_detection_yunet_2023mar.onnx`, and `face_recognition_sface_2021dec.onnx`) are downloaded automatically on first run.
 
-## Controls & Face Enrollment
+## Features & Controls
 
-- **`E`**: Enroll the currently detected face by typing a name right in the video window and pressing **`Enter`** (press **`Esc`** to cancel).
-- **`faces/` folder**: You can also drop reference photos directly into `faces/<Name>.jpg` (or `faces/<Name>/*.jpg`) before running.
+- **Finger Counting**: Detects up to 2 hands and counts raised fingers regardless of hand tilt or palm/back orientation.
+- **Face Recognition**: Identifies enrolled people from `faces/` (`faces/<Name>.jpg` or `faces/<Name>/*.jpg`).
+- **Automatic Entry Logging**: Whenever someone enters the camera view (recognized or `Unknown`), their timestamp, name, confidence, finger count, and a face snapshot are automatically logged to `logs/entries.csv` and `logs/faces/YYYY-MM-DD/`. Re-entries are logged again after 10 seconds of absence.
+- **`E`**: Enroll a visible face by typing their name directly in the webcam window and pressing **`Enter`** (**`Esc`** cancels).
 - **`Q` / `Esc`**: Quit.
