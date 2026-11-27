@@ -3,8 +3,9 @@ hand_landmarker.task
 *.onnx
 *.tmp
 
-# Local enrolled faces
+# Local enrolled faces and entry logs
 faces/
+logs/
 
 # Python & virtual environments
 __pycache__/
