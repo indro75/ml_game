@@ -1,5 +1,10 @@
-# Auto-downloaded MediaPipe model
+# Auto-downloaded models
 hand_landmarker.task
+*.onnx
+*.tmp
+
+# Local enrolled faces
+faces/
 
 # Python & virtual environments
 __pycache__/
