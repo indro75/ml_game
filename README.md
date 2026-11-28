@@ -6,10 +6,10 @@ Real-time webcam **finger counter**, **face identity recognizer**, and **visitor
 
 ```bash
 pip install -r requirements.txt
-python finger_counter.py
+python fingerAndFaceRecog.py
 ```
 
-The required models (`hand_landmarker.task`, `face_detection_yunet_2023mar.onnx`, and `face_recognition_sface_2021dec.onnx`) are downloaded automatically on first run.
+The required models (`hand_landmarker.task`, `face_detection_yunet_2023mar.onnx`, and `face_recognition_sface_2021dec.onnx`) are included in the repository and also download automatically if missing.
 
 ## Features & Controls
 

@@ -1,11 +1,5 @@
-# Auto-downloaded models
-hand_landmarker.task
-*.onnx
+# Temporary files
 *.tmp
-
-# Local enrolled faces and entry logs
-faces/
-logs/
 
 # Python & virtual environments
 __pycache__/
