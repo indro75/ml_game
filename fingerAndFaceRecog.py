@@ -12,11 +12,19 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
+from game_engine import (
+    FruitSlicerGame,
+    Leaderboard,
+    RhythmTapperGame,
+    SoundEngine,
+)
+
 BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 FACES_DIR = BASE_DIR / "faces"
 LOGS_DIR = BASE_DIR / "logs"
 ENTRY_FACES_DIR = LOGS_DIR / "faces"
 ENTRIES_CSV_PATH = LOGS_DIR / "entries.csv"
+HIGHSCORES_CSV_PATH = LOGS_DIR / "highscores.csv"
 
 HAND_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -475,20 +483,22 @@ def draw_hud(
     face_names: list[str],
     recent_entries: deque[EntryRecord],
     status_msg: str,
+    show_top_status: bool = True,
+    audio_muted: bool = False,
 ) -> None:
     height, width = frame.shape[:2]
-    faces_text = ", ".join(face_names) if face_names else "None"
-
-    cv2.putText(
-        frame,
-        f"Fingers: {total_fingers}  |  Faces: {faces_text}",
-        (20, 42),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.85,
-        (255, 255, 255),
-        2,
-        cv2.LINE_AA,
-    )
+    if show_top_status:
+        faces_text = ", ".join(face_names) if face_names else "None"
+        cv2.putText(
+            frame,
+            f"Fingers: {total_fingers}  |  Faces: {faces_text}",
+            (20, 42),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.85,
+            (255, 255, 255),
+            2,
+            cv2.LINE_AA,
+        )
 
     if recent_entries:
         panel_w = min(280, max(200, width // 3))
@@ -523,15 +533,16 @@ def draw_hud(
                 cv2.LINE_AA,
             )
 
-    footer = "[E] Enroll face   [Q / Esc] Quit"
+    audio_label = "OFF" if audio_muted else "ON"
+    footer = f"[M] Mode  [Space] Start  [E] Enroll  [A] Sound:{audio_label}  [Q] Quit"
     if status_msg:
-        footer = f"{status_msg}   |   {footer}"
+        footer = f"{status_msg}  |  {footer}"
     cv2.putText(
         frame,
         footer,
-        (20, height - 18),
+        (16, height - 16),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.6,
+        0.52,
         (220, 220, 220),
         1,
         cv2.LINE_AA,
@@ -568,6 +579,17 @@ def draw_enroll_overlay(frame: np.ndarray, face_row: np.ndarray, typed_name: str
     cv2.imshow("Finger & Face Recognition", display)
 
 
+def select_active_player(
+    detected_faces: list[tuple[np.ndarray, np.ndarray, str, float]]
+) -> str:
+    """Pick the largest recognized face name, falling back to 'Guest'."""
+    recognized = [item for item in detected_faces if item[2] != "Unknown"]
+    if not recognized:
+        return "Guest"
+    best = max(recognized, key=lambda item: item[0][2] * item[0][3])
+    return best[2]
+
+
 def main() -> None:
     hand_model = ensure_model(HAND_MODEL_PATH, HAND_MODEL_URL)
     yunet_model = ensure_model(YUNET_MODEL_PATH, YUNET_MODEL_URL)
@@ -585,6 +607,15 @@ def main() -> None:
     gallery = load_face_gallery(FACES_DIR, face_detector, face_recognizer)
     entry_tracker = EntryTracker(face_recognizer)
 
+    sound = SoundEngine()
+    leaderboard = Leaderboard(HIGHSCORES_CSV_PATH)
+    games = {
+        "fruit_slicer": FruitSlicerGame(sound, leaderboard),
+        "rhythm_tapper": RhythmTapperGame(sound, leaderboard),
+    }
+    modes = ("fruit_slicer", "rhythm_tapper", "monitor")
+    mode_idx = 0
+
     BaseOptions = mp.tasks.BaseOptions
     HandLandmarker = mp.tasks.vision.HandLandmarker
     HandLandmarkerOptions = mp.tasks.vision.HandLandmarkerOptions
@@ -601,9 +632,14 @@ def main() -> None:
 
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
+        sound.close()
         raise RuntimeError("Could not open webcam.")
 
     last_ts_ms = -1
+    prev_time = time.monotonic()
+    frame_counter = 0
+    cached_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
+
     enrolling = False
     enroll_frame: np.ndarray | None = None
     enroll_face_row: np.ndarray | None = None
@@ -624,6 +660,7 @@ def main() -> None:
                         typed_name = ""
                         status_msg = "Enrollment cancelled"
                         status_until = time.monotonic() + 2.5
+                        prev_time = time.monotonic()
                     elif key in (13, 10):  # Enter saves
                         safe_name = sanitize_person_name(typed_name)
                         if safe_name and enroll_feature is not None:
@@ -636,12 +673,15 @@ def main() -> None:
                                 safe_name,
                                 enroll_fingers,
                             )
+                            for game in games.values():
+                                game.set_player(safe_name)
                             status_msg = f"Enrolled & noted: {safe_name}"
                         else:
                             status_msg = "Invalid empty name"
                         status_until = time.monotonic() + 3.0
                         enrolling = False
                         typed_name = ""
+                        prev_time = time.monotonic()
                     elif key in (8, 127):  # Backspace
                         typed_name = typed_name[:-1]
                     elif 32 <= key <= 126 and len(typed_name) < 32:
@@ -652,86 +692,134 @@ def main() -> None:
                 if not ok:
                     break
 
+                now = time.monotonic()
+                dt = max(0.001, min(0.08, now - prev_time))
+                prev_time = now
+                frame_counter += 1
+
                 frame = cv2.flip(frame, 1)  # Mirror for natural webcam view
                 clean_frame = frame.copy()
                 height, width = frame.shape[:2]
 
-                # 1. Face detection & recognition
-                faces = detect_faces(face_detector, clean_frame)
-                detected_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
-                detected_names: list[str] = []
-                for face_row in faces:
-                    feature = extract_face_feature(face_recognizer, clean_frame, face_row)
-                    name, score = identify_face(face_recognizer, feature, gallery)
-                    detected_faces.append((face_row, feature, name, score))
-                    detected_names.append(name)
-                    draw_face_box(frame, face_row, name, score)
+                current_mode = modes[mode_idx]
+                active_game = games.get(current_mode)
+
+                # 1. Face detection & recognition (throttled every 3 frames during active play for smooth FPS)
+                is_playing = active_game is not None and active_game.state == "PLAYING"
+                run_face_pass = (not is_playing) or (frame_counter % 3 == 1)
+                if run_face_pass:
+                    faces = detect_faces(face_detector, clean_frame)
+                    detected_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
+                    for face_row in faces:
+                        feature = extract_face_feature(face_recognizer, clean_frame, face_row)
+                        name, score = identify_face(face_recognizer, feature, gallery)
+                        detected_faces.append((face_row, feature, name, score))
+                    cached_faces = detected_faces
+                else:
+                    detected_faces = cached_faces
+
+                detected_names = [item[2] for item in detected_faces]
+                active_player = select_active_player(detected_faces)
+                if active_game is not None:
+                    active_game.set_player(active_player)
+
+                if not is_playing:
+                    for face_row, _, name, score in detected_faces:
+                        draw_face_box(frame, face_row, name, score)
 
                 # 2. Hand landmark detection & finger counting
                 rgb_frame = cv2.cvtColor(clean_frame, cv2.COLOR_BGR2RGB)
                 mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
-                ts_ms = max(last_ts_ms + 1, int(time.monotonic() * 1000))
+                ts_ms = max(last_ts_ms + 1, int(now * 1000))
                 last_ts_ms = ts_ms
 
                 hand_result = hand_landmarker.detect_for_video(mp_image, ts_ms)
                 total_fingers = 0
+                fingertips: list[tuple[int, int]] = []
+
                 if hand_result.hand_landmarks:
                     for idx, hand_landmarks in enumerate(hand_result.hand_landmarks):
-                        mp_drawing.draw_landmarks(
-                            image=frame,
-                            landmark_list=hand_landmarks,
-                            connections=hand_connections,
-                            landmark_drawing_spec=mp_drawing_styles.get_default_hand_landmarks_style(),
-                            connection_drawing_spec=mp_drawing_styles.get_default_hand_connections_style(),
-                        )
-
                         fingers = count_fingers(hand_landmarks, width, height)
                         total_fingers += fingers
 
-                        hand_label = (
-                            hand_result.handedness[idx][0].category_name
-                            if idx < len(hand_result.handedness) and hand_result.handedness[idx]
-                            else "Hand"
-                        )
-                        wx = int(hand_landmarks[0].x * width)
-                        wy = int(hand_landmarks[0].y * height)
-                        cv2.putText(
-                            frame,
-                            f"{hand_label}: {fingers}",
-                            (max(10, wx - 40), max(30, wy + 30)),
-                            cv2.FONT_HERSHEY_SIMPLEX,
-                            0.8,
-                            (0, 255, 0),
-                            2,
-                            cv2.LINE_AA,
-                        )
+                        tip = hand_landmarks[8]
+                        fingertips.append((int(tip.x * width), int(tip.y * height)))
 
-                # 3. Record newly entered faces (name + snapshot) once stabilized
-                logged_now = entry_tracker.update(
-                    clean_frame, detected_faces, total_fingers
-                )
-                if logged_now:
-                    names_joined = ", ".join(entry.name for entry in logged_now)
-                    status_msg = f"Noted entry: {names_joined}"
-                    status_until = time.monotonic() + 3.0
+                        if current_mode == "monitor":
+                            mp_drawing.draw_landmarks(
+                                image=frame,
+                                landmark_list=hand_landmarks,
+                                connections=hand_connections,
+                                landmark_drawing_spec=mp_drawing_styles.get_default_hand_landmarks_style(),
+                                connection_drawing_spec=mp_drawing_styles.get_default_hand_connections_style(),
+                            )
+                            hand_label = (
+                                hand_result.handedness[idx][0].category_name
+                                if idx < len(hand_result.handedness) and hand_result.handedness[idx]
+                                else "Hand"
+                            )
+                            wx = int(hand_landmarks[0].x * width)
+                            wy = int(hand_landmarks[0].y * height)
+                            cv2.putText(
+                                frame,
+                                f"{hand_label}: {fingers}",
+                                (max(10, wx - 40), max(30, wy + 30)),
+                                cv2.FONT_HERSHEY_SIMPLEX,
+                                0.8,
+                                (0, 255, 0),
+                                2,
+                                cv2.LINE_AA,
+                            )
 
-                active_status = status_msg if time.monotonic() < status_until else ""
+                # 3. Record newly entered faces once stabilized (with current finger count)
+                if run_face_pass:
+                    logged_now = entry_tracker.update(
+                        clean_frame, detected_faces, total_fingers, now=now
+                    )
+                    if logged_now:
+                        names_joined = ", ".join(entry.name for entry in logged_now)
+                        status_msg = f"Noted entry: {names_joined}"
+                        status_until = now + 3.0
+
+                # 3. Game update & rendering
+                if active_game is not None:
+                    active_game.update(dt, width, height, fingertips, total_fingers, now)
+                    active_game.render(frame)
+
+                active_status = status_msg if now < status_until else ""
                 draw_hud(
                     frame,
                     total_fingers,
                     detected_names,
-                    entry_tracker.recent_entries,
+                    entry_tracker.recent_entries if current_mode == "monitor" else deque(),
                     active_status,
+                    show_top_status=(current_mode == "monitor"),
+                    audio_muted=sound.muted,
                 )
 
                 cv2.imshow("Finger & Face Recognition", frame)
                 key = cv2.waitKey(1) & 0xFF
-                if key in (ord("q"), 27):
+                if key in (ord("q"), ord("Q"), 27):
                     break
-                if key in (ord("e"), ord("E")):
+                if key in (ord("m"), ord("M")):
+                    mode_idx = (mode_idx + 1) % len(modes)
+                    next_mode = modes[mode_idx]
+                    if next_mode in games:
+                        games[next_mode].state = "READY"
+                        status_msg = f"Mode: {games[next_mode].display_name}"
+                    else:
+                        status_msg = "Mode: Monitor"
+                    status_until = now + 2.5
+                elif key == 32 and active_game is not None:  # Space starts/restarts
+                    active_game.start(width, height)
+                elif key in (ord("a"), ord("A")):
+                    muted = sound.toggle_mute()
+                    status_msg = "Sound OFF" if muted else "Sound ON"
+                    status_until = now + 2.0
+                elif key in (ord("e"), ord("E")):
                     if len(detected_faces) == 0:
                         status_msg = "No face detected to enroll"
-                        status_until = time.monotonic() + 2.5
+                        status_until = now + 2.5
                     else:
                         best_face, best_feat, _, _ = max(
                             detected_faces, key=lambda item: item[0][2] * item[0][3]
@@ -743,6 +831,7 @@ def main() -> None:
                         typed_name = ""
                         enrolling = True
     finally:
+        sound.close()
         cap.release()
         cv2.destroyAllWindows()
 
