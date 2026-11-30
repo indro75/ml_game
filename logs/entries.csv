@@ -1,2 +1,13 @@
 timestamp,name,confidence,fingers,face_image
 2026-11-28 09:15:53,sajal,0.695,0,logs/faces/2026-11-28/091553_113_sajal.jpg
+2026-11-30 22:38:36,sajal,0.760,0,logs/faces/2026-11-30/223836_599_sajal.jpg
+2026-11-30 22:57:22,sajal,0.796,0,logs/faces/2026-11-30/225722_694_sajal.jpg
+2026-11-30 22:57:50,maa,0.450,3,logs/faces/2026-11-30/225750_089_maa.jpg
+2026-11-30 23:00:35,maa,0.372,0,logs/faces/2026-11-30/230035_233_maa.jpg
+2026-11-30 23:00:49,rudro,1.000,0,logs/faces/2026-11-30/230049_342_rudro.jpg
+2026-11-30 23:01:25,sajal,0.669,0,logs/faces/2026-11-30/230125_770_sajal.jpg
+2026-11-30 23:01:38,rudro,0.440,0,logs/faces/2026-11-30/230138_379_rudro.jpg
+2026-11-30 23:01:52,sajal,0.406,0,logs/faces/2026-11-30/230152_214_sajal.jpg
+2026-11-30 23:02:34,maa,0.467,5,logs/faces/2026-11-30/230234_007_maa.jpg
+2026-11-30 23:23:40,sajal,0.830,0,logs/faces/2026-11-30/232340_867_sajal.jpg
+2026-11-30 23:24:18,sajal,0.821,3,logs/faces/2026-11-30/232418_714_sajal.jpg

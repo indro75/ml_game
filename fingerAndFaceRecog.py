@@ -1,6 +1,8 @@
 import csv
 import math
+import os
 import re
+import threading
 import time
 import urllib.request
 from collections import deque
@@ -17,6 +19,7 @@ from game_engine import (
     Leaderboard,
     RhythmTapperGame,
     SoundEngine,
+    draw_panel_box,
 )
 
 BASE_DIR = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
@@ -47,6 +50,14 @@ SFACE_MODEL_PATH = BASE_DIR / "face_recognition_sface_2021dec.onnx"
 FACE_COSINE_THRESHOLD = 0.363
 MAX_REFERENCE_DIM = 1280
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+
+# Performance & display tuning
+CAMERA_WIDTH = 640
+CAMERA_HEIGHT = 480
+CAMERA_FPS = 30
+HAND_DETECT_MAX_WIDTH = 360
+FACE_DETECT_MAX_WIDTH = 360
+SOLID_BG_COLOR = (34, 24, 20)  # Deep slate (#141822) in BGR
 
 # Entry logging parameters
 KNOWN_CONFIRM_FRAMES = 3
@@ -481,10 +492,11 @@ def draw_hud(
     frame: np.ndarray,
     total_fingers: int,
     face_names: list[str],
-    recent_entries: deque[EntryRecord],
+    recent_entries: list[EntryRecord] | deque[EntryRecord],
     status_msg: str,
     show_top_status: bool = True,
     audio_muted: bool = False,
+    fps: float = 0.0,
 ) -> None:
     height, width = frame.shape[:2]
     if show_top_status:
@@ -505,9 +517,7 @@ def draw_hud(
         panel_h = 30 + len(recent_entries) * 22
         x1 = max(0, width - panel_w - 15)
         y1 = 15
-        overlay = frame.copy()
-        cv2.rectangle(overlay, (x1, y1), (width - 15, y1 + panel_h), (20, 20, 20), -1)
-        cv2.addWeighted(overlay, 0.65, frame, 0.35, 0, frame)
+        draw_panel_box(frame, x1, y1, width - 15, y1 + panel_h, alpha=0.65, color=(20, 20, 20))
 
         cv2.putText(
             frame,
@@ -533,16 +543,38 @@ def draw_hud(
                 cv2.LINE_AA,
             )
 
-    audio_label = "OFF" if audio_muted else "ON"
-    footer = f"[M] Mode  [Space] Start  [E] Enroll  [A] Sound:{audio_label}  [Q] Quit"
+    if fps > 0:
+        cv2.putText(
+            frame,
+            f"{fps:.0f} FPS",
+            (width - 80, height - 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (140, 255, 160),
+            1,
+            cv2.LINE_AA,
+        )
+
     if status_msg:
-        footer = f"{status_msg}  |  {footer}"
+        cv2.putText(
+            frame,
+            status_msg,
+            (16, height - 42),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.58,
+            (120, 240, 255),
+            2,
+            cv2.LINE_AA,
+        )
+
+    audio_label = "OFF" if audio_muted else "ON"
+    footer = f"[M] Mode  [B] Bg  [Space] Start  [E] Enroll  [A] Sound:{audio_label}  [Q] Quit"
     cv2.putText(
         frame,
         footer,
         (16, height - 16),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.52,
+        0.46,
         (220, 220, 220),
         1,
         cv2.LINE_AA,
@@ -590,6 +622,196 @@ def select_active_player(
     return best[2]
 
 
+class CameraStream:
+    """Non-blocking background webcam reader configured for low-latency MJPG capture."""
+
+    def __init__(self, index: int = 0) -> None:
+        self.cap = self._open_capture(index)
+        if not self.cap.isOpened():
+            raise RuntimeError("Could not open webcam.")
+
+        self._cond = threading.Condition()
+        self._running = True
+        self._seq = 0
+        self._latest_frame: np.ndarray | None = None
+        self._thread = threading.Thread(target=self._reader_loop, daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _configure(cap: cv2.VideoCapture) -> None:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_HEIGHT)
+        cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+    def _open_capture(self, index: int) -> cv2.VideoCapture:
+        if os.name == "nt":
+            cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+            if cap.isOpened():
+                self._configure(cap)
+                ok, _ = cap.read()
+                if ok:
+                    return cap
+            cap.release()
+        cap = cv2.VideoCapture(index)
+        self._configure(cap)
+        return cap
+
+    def _reader_loop(self) -> None:
+        while self._running:
+            ok, frame = self.cap.read()
+            if not ok:
+                time.sleep(0.005)
+                continue
+            mirrored = cv2.flip(frame, 1)
+            with self._cond:
+                self._latest_frame = mirrored
+                self._seq += 1
+                self._cond.notify_all()
+
+    def read_next(self, last_seq: int, timeout: float = 0.05) -> tuple[int, np.ndarray | None]:
+        with self._cond:
+            if self._seq == last_seq and self._running:
+                self._cond.wait(timeout=timeout)
+            return self._seq, self._latest_frame
+
+    def stop(self) -> None:
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self._thread.join(timeout=1.0)
+        self.cap.release()
+
+
+class FaceWorker:
+    """Runs YuNet, SFace, and EntryTracker asynchronously off the main hand-tracking thread."""
+
+    def __init__(
+        self,
+        face_detector: cv2.FaceDetectorYN,
+        face_recognizer: cv2.FaceRecognizerSF,
+        gallery: dict[str, list[np.ndarray]],
+        entry_tracker: EntryTracker,
+    ) -> None:
+        self.face_detector = face_detector
+        self.face_recognizer = face_recognizer
+        self.gallery = gallery
+        self.entry_tracker = entry_tracker
+        self.state_lock = threading.Lock()
+
+        self._cond = threading.Condition()
+        self._running = True
+        self._pending: tuple[np.ndarray, int, float] | None = None
+        self._last_submit = 0.0
+        self._latest_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
+        self._pending_logs: list[EntryRecord] = []
+        self._thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._thread.start()
+
+    def submit(
+        self,
+        frame: np.ndarray,
+        total_fingers: int,
+        now: float,
+        min_interval: float,
+    ) -> None:
+        if (now - self._last_submit) < min_interval:
+            return
+        with self._cond:
+            if self._pending is not None:
+                return
+            self._last_submit = now
+            self._pending = (frame.copy(), total_fingers, now)
+            self._cond.notify()
+
+    def _worker_loop(self) -> None:
+        while self._running:
+            with self._cond:
+                while self._pending is None and self._running:
+                    self._cond.wait(timeout=0.1)
+                if not self._running:
+                    break
+                item = self._pending
+                self._pending = None
+
+            if item is None:
+                continue
+            frame, total_fingers, now = item
+            h, w = frame.shape[:2]
+            if w > FACE_DETECT_MAX_WIDTH:
+                scale = FACE_DETECT_MAX_WIDTH / w
+                small = cv2.resize(
+                    frame, (FACE_DETECT_MAX_WIDTH, max(1, int(h * scale))), interpolation=cv2.INTER_LINEAR
+                )
+            else:
+                scale = 1.0
+                small = frame
+
+            small_faces = detect_faces(self.face_detector, small)
+            detected: list[tuple[np.ndarray, np.ndarray, str, float]] = []
+            for row in small_faces:
+                full_row = row.copy()
+                if scale != 1.0:
+                    full_row[:14] /= scale
+                feature = extract_face_feature(self.face_recognizer, frame, full_row)
+                with self.state_lock:
+                    name, score = identify_face(self.face_recognizer, feature, self.gallery)
+                detected.append((full_row, feature, name, score))
+
+            with self.state_lock:
+                logged = self.entry_tracker.update(frame, detected, total_fingers, now=now)
+                self._latest_faces = detected
+                if logged:
+                    self._pending_logs.extend(logged)
+
+    def get_snapshot(
+        self,
+    ) -> tuple[
+        list[tuple[np.ndarray, np.ndarray, str, float]],
+        list[EntryRecord],
+        list[EntryRecord],
+    ]:
+        with self.state_lock:
+            faces = list(self._latest_faces)
+            logs = self._pending_logs
+            self._pending_logs = []
+            recent = list(self.entry_tracker.recent_entries)
+        return faces, logs, recent
+
+    def enroll_now(
+        self,
+        clean_frame: np.ndarray,
+        face_row: np.ndarray,
+        feature: np.ndarray,
+        name: str,
+        total_fingers: int,
+    ) -> None:
+        with self.state_lock:
+            save_enrolled_face(FACES_DIR, name, clean_frame, face_row)
+            self.gallery.setdefault(name, []).append(feature)
+            self.entry_tracker.record_enrollment(
+                clean_frame, face_row, feature, name, total_fingers
+            )
+
+    def stop(self) -> None:
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self._thread.join(timeout=1.0)
+
+
+def prepare_hand_rgb(frame: np.ndarray) -> np.ndarray:
+    """Downscale and convert BGR frame to contiguous RGB for low-latency HandLandmarker."""
+    h, w = frame.shape[:2]
+    if w > HAND_DETECT_MAX_WIDTH:
+        new_h = max(1, int(h * HAND_DETECT_MAX_WIDTH / w))
+        small = cv2.resize(frame, (HAND_DETECT_MAX_WIDTH, new_h), interpolation=cv2.INTER_LINEAR)
+    else:
+        small = frame
+    return cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+
+
 def main() -> None:
     hand_model = ensure_model(HAND_MODEL_PATH, HAND_MODEL_URL)
     yunet_model = ensure_model(YUNET_MODEL_PATH, YUNET_MODEL_URL)
@@ -628,17 +850,25 @@ def main() -> None:
         base_options=BaseOptions(model_asset_path=str(hand_model)),
         running_mode=RunningMode.VIDEO,
         num_hands=2,
+        min_hand_detection_confidence=0.5,
+        min_hand_presence_confidence=0.4,
+        min_tracking_confidence=0.35,
     )
 
-    cap = cv2.VideoCapture(0)
-    if not cap.isOpened():
+    try:
+        camera = CameraStream(0)
+    except RuntimeError:
         sound.close()
-        raise RuntimeError("Could not open webcam.")
+        raise
 
+    face_worker = FaceWorker(face_detector, face_recognizer, gallery, entry_tracker)
+
+    last_seq = 0
     last_ts_ms = -1
     prev_time = time.monotonic()
-    frame_counter = 0
-    cached_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
+    fps = 0.0
+    use_solid_bg = True
+    solid_canvas: np.ndarray | None = None
 
     enrolling = False
     enroll_frame: np.ndarray | None = None
@@ -651,7 +881,7 @@ def main() -> None:
 
     try:
         with HandLandmarker.create_from_options(hand_options) as hand_landmarker:
-            while cap.isOpened():
+            while True:
                 if enrolling and enroll_frame is not None and enroll_face_row is not None:
                     draw_enroll_overlay(enroll_frame, enroll_face_row, typed_name)
                     key = cv2.waitKey(30) & 0xFF
@@ -664,9 +894,7 @@ def main() -> None:
                     elif key in (13, 10):  # Enter saves
                         safe_name = sanitize_person_name(typed_name)
                         if safe_name and enroll_feature is not None:
-                            save_enrolled_face(FACES_DIR, safe_name, enroll_frame, enroll_face_row)
-                            gallery.setdefault(safe_name, []).append(enroll_feature)
-                            entry_tracker.record_enrollment(
+                            face_worker.enroll_now(
                                 enroll_frame,
                                 enroll_face_row,
                                 enroll_feature,
@@ -688,48 +916,40 @@ def main() -> None:
                         typed_name += chr(key)
                     continue
 
-                ok, frame = cap.read()
-                if not ok:
-                    break
+                seq, raw_frame = camera.read_next(last_seq, timeout=0.05)
+                if raw_frame is None:
+                    continue
+                if seq == last_seq:
+                    if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27):
+                        break
+                    continue
+                last_seq = seq
 
                 now = time.monotonic()
-                dt = max(0.001, min(0.08, now - prev_time))
+                dt_raw = max(0.001, now - prev_time)
+                dt = min(0.08, dt_raw)
                 prev_time = now
-                frame_counter += 1
+                inst_fps = 1.0 / dt_raw
+                fps = inst_fps if fps == 0.0 else (0.85 * fps + 0.15 * inst_fps)
 
-                frame = cv2.flip(frame, 1)  # Mirror for natural webcam view
-                clean_frame = frame.copy()
-                height, width = frame.shape[:2]
-
+                height, width = raw_frame.shape[:2]
                 current_mode = modes[mode_idx]
                 active_game = games.get(current_mode)
-
-                # 1. Face detection & recognition (throttled every 3 frames during active play for smooth FPS)
                 is_playing = active_game is not None and active_game.state == "PLAYING"
-                run_face_pass = (not is_playing) or (frame_counter % 3 == 1)
-                if run_face_pass:
-                    faces = detect_faces(face_detector, clean_frame)
-                    detected_faces: list[tuple[np.ndarray, np.ndarray, str, float]] = []
-                    for face_row in faces:
-                        feature = extract_face_feature(face_recognizer, clean_frame, face_row)
-                        name, score = identify_face(face_recognizer, feature, gallery)
-                        detected_faces.append((face_row, feature, name, score))
-                    cached_faces = detected_faces
+                solid_view = use_solid_bg and current_mode != "monitor"
+
+                if solid_view:
+                    if solid_canvas is None or solid_canvas.shape != raw_frame.shape:
+                        solid_canvas = np.full((height, width, 3), SOLID_BG_COLOR, dtype=np.uint8)
+                    else:
+                        solid_canvas[:] = SOLID_BG_COLOR
+                    frame = solid_canvas
                 else:
-                    detected_faces = cached_faces
+                    frame = raw_frame.copy()
 
-                detected_names = [item[2] for item in detected_faces]
-                active_player = select_active_player(detected_faces)
-                if active_game is not None:
-                    active_game.set_player(active_player)
-
-                if not is_playing:
-                    for face_row, _, name, score in detected_faces:
-                        draw_face_box(frame, face_row, name, score)
-
-                # 2. Hand landmark detection & finger counting
-                rgb_frame = cv2.cvtColor(clean_frame, cv2.COLOR_BGR2RGB)
-                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_frame)
+                # 1. Hand landmark detection & finger counting (every frame on compact RGB)
+                hand_rgb = prepare_hand_rgb(raw_frame)
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=hand_rgb)
                 ts_ms = max(last_ts_ms + 1, int(now * 1000))
                 last_ts_ms = ts_ms
 
@@ -771,15 +991,24 @@ def main() -> None:
                                 cv2.LINE_AA,
                             )
 
-                # 3. Record newly entered faces once stabilized (with current finger count)
-                if run_face_pass:
-                    logged_now = entry_tracker.update(
-                        clean_frame, detected_faces, total_fingers, now=now
-                    )
-                    if logged_now:
-                        names_joined = ", ".join(entry.name for entry in logged_now)
-                        status_msg = f"Noted entry: {names_joined}"
-                        status_until = now + 3.0
+                # 2. Run async face recognition only outside active slicing for maximum finger FPS
+                if not is_playing:
+                    face_worker.submit(raw_frame, total_fingers, now, min_interval=0.25)
+                detected_faces, logged_now, recent_entries = face_worker.get_snapshot()
+
+                if logged_now:
+                    names_joined = ", ".join(entry.name for entry in logged_now)
+                    status_msg = f"Noted entry: {names_joined}"
+                    status_until = now + 3.0
+
+                detected_names = [item[2] for item in detected_faces]
+                active_player = select_active_player(detected_faces)
+                if active_game is not None:
+                    active_game.set_player(active_player)
+
+                if not is_playing and not solid_view:
+                    for face_row, _, name, score in detected_faces:
+                        draw_face_box(frame, face_row, name, score)
 
                 # 3. Game update & rendering
                 if active_game is not None:
@@ -791,10 +1020,11 @@ def main() -> None:
                     frame,
                     total_fingers,
                     detected_names,
-                    entry_tracker.recent_entries if current_mode == "monitor" else deque(),
+                    recent_entries if current_mode == "monitor" else [],
                     active_status,
                     show_top_status=(current_mode == "monitor"),
                     audio_muted=sound.muted,
+                    fps=fps,
                 )
 
                 cv2.imshow("Finger & Face Recognition", frame)
@@ -810,6 +1040,10 @@ def main() -> None:
                     else:
                         status_msg = "Mode: Monitor"
                     status_until = now + 2.5
+                elif key in (ord("b"), ord("B")):
+                    use_solid_bg = not use_solid_bg
+                    status_msg = "Background: Solid" if use_solid_bg else "Background: Camera"
+                    status_until = now + 2.0
                 elif key == 32 and active_game is not None:  # Space starts/restarts
                     active_game.start(width, height)
                 elif key in (ord("a"), ord("A")):
@@ -824,15 +1058,16 @@ def main() -> None:
                         best_face, best_feat, _, _ = max(
                             detected_faces, key=lambda item: item[0][2] * item[0][3]
                         )
-                        enroll_frame = clean_frame
+                        enroll_frame = raw_frame.copy()
                         enroll_face_row = best_face
                         enroll_feature = best_feat
                         enroll_fingers = total_fingers
                         typed_name = ""
                         enrolling = True
     finally:
+        face_worker.stop()
         sound.close()
-        cap.release()
+        camera.stop()
         cv2.destroyAllWindows()
 
 

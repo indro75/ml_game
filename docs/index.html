@@ -1,0 +1,980 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>Finger Slice & Rhythm Tapper</title>
+  <style>
+    :root {
+      --bg: #141822;
+      --panel: rgba(24, 30, 44, 0.92);
+      --border: rgba(120, 200, 255, 0.28);
+      --accent: #3de8c4;
+      --text: #f2f6ff;
+      --muted: #9eb0d1;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      touch-action: none;
+    }
+
+    #gameCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      touch-action: none;
+    }
+
+    .topbar {
+      position: fixed;
+      top: env(safe-area-inset-top, 10px);
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    .stats, .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      pointer-events: auto;
+    }
+
+    .pill {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 13px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      backdrop-filter: blur(8px);
+    }
+
+    button.pill {
+      cursor: pointer;
+      transition: transform 0.1s ease, border-color 0.15s ease;
+    }
+
+    button.pill:active {
+      transform: scale(0.95);
+    }
+
+    button.pill.active {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 20;
+      pointer-events: auto;
+    }
+
+    .overlay.hidden {
+      display: none;
+    }
+
+    .card {
+      width: min(420px, 100%);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px 22px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+      backdrop-filter: blur(12px);
+    }
+
+    .card h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      color: var(--accent);
+    }
+
+    .card p {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+
+    .score-line {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 10px 0 6px;
+    }
+
+    .best-line {
+      font-size: 14px;
+      color: #ffd369;
+      margin-bottom: 16px;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+      margin-top: 14px;
+    }
+
+    .primary-btn {
+      background: var(--accent);
+      color: #0b1620;
+      border: none;
+      border-radius: 999px;
+      padding: 13px 28px;
+      font-size: 16px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .secondary-btn {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 12px 18px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .status-toast {
+      position: fixed;
+      bottom: calc(env(safe-area-inset-bottom, 12px) + 12px);
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 20, 32, 0.9);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-size: 12px;
+      color: var(--accent);
+      z-index: 15;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      white-space: nowrap;
+      max-width: 92vw;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-toast.visible {
+      opacity: 1;
+    }
+
+    #webcam {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="gameCanvas"></canvas>
+
+  <div class="topbar">
+    <div class="stats">
+      <div class="pill" id="hudScore">Score: 0</div>
+      <div class="pill" id="hudCombo">x0</div>
+      <div class="pill" id="hudLives">Lives: 3</div>
+    </div>
+    <div class="controls">
+      <button class="pill active" id="modeBtn">Fruit Slicer</button>
+      <button class="pill" id="inputBtn">Touch</button>
+      <button class="pill" id="soundBtn">Sound: ON</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="menuOverlay">
+    <div class="card">
+      <h1 id="menuTitle">Fruit Slicer</h1>
+      <p id="menuDesc">Swipe your finger across the screen to slice fruit and avoid bombs!</p>
+      <div class="score-line" id="menuScore" style="display:none;"></div>
+      <div class="best-line" id="menuBest">Best: 0</div>
+      <div class="btn-row">
+        <button class="primary-btn" id="startBtn">Play Now</button>
+        <button class="secondary-btn" id="switchModeBtn">Switch to Rhythm</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="status-toast" id="toast"></div>
+
+  <script type="module">
+    const BG_COLOR = "#141822";
+    const LANE_COLORS = ["#ff7850", "#ffbe3c", "#46e678", "#46c8ff", "#f06edc"];
+    const LANE_FREQS = [523.25, 587.33, 659.25, 783.99, 880.0];
+    const FRUITS = [
+      { name: "Apple", color: "#eb3c46", highlight: "#ffb8c0", points: 10 },
+      { name: "Orange", color: "#ff9224", highlight: "#ffd8a8", points: 10 },
+      { name: "Lime", color: "#4bd45a", highlight: "#c4ffd0", points: 10 },
+      { name: "Berry", color: "#dc46a0", highlight: "#f8b4e6", points: 15 },
+      { name: "Mango", color: "#ffd230", highlight: "#fff4b8", points: 15 },
+      { name: "Starfruit", color: "#50f0ff", highlight: "#ffffff", points: 25 },
+    ];
+
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const video = document.getElementById("webcam");
+    const menuOverlay = document.getElementById("menuOverlay");
+    const menuTitle = document.getElementById("menuTitle");
+    const menuDesc = document.getElementById("menuDesc");
+    const menuScore = document.getElementById("menuScore");
+    const menuBest = document.getElementById("menuBest");
+    const hudScore = document.getElementById("hudScore");
+    const hudCombo = document.getElementById("hudCombo");
+    const hudLives = document.getElementById("hudLives");
+    const modeBtn = document.getElementById("modeBtn");
+    const inputBtn = document.getElementById("inputBtn");
+    const soundBtn = document.getElementById("soundBtn");
+    const startBtn = document.getElementById("startBtn");
+    const switchModeBtn = document.getElementById("switchModeBtn");
+    const toastEl = document.getElementById("toast");
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    window.addEventListener("resize", resize);
+    resize();
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("visible");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 2800);
+    }
+
+    // Web Audio synthesizer (zero external audio files)
+    class WebSound {
+      constructor() {
+        this.ctx = null;
+        this.muted = false;
+      }
+      unlock() {
+        if (!this.ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) this.ctx = new AC();
+        }
+        if (this.ctx && this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+      }
+      tone(f1, f2, dur, gainVal = 0.16, type = "sine") {
+        if (this.muted || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(f1, now);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(40, f2), now + dur);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(gainVal, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + dur + 0.01);
+      }
+      play(kind, lane = 1) {
+        if (this.muted) return;
+        this.unlock();
+        if (kind === "slice") this.tone(520, 1180, 0.11, 0.14);
+        else if (kind === "combo") {
+          this.tone(659, 659, 0.08, 0.15);
+          setTimeout(() => this.tone(988, 1318, 0.13, 0.16), 65);
+        } else if (kind === "bomb") this.tone(170, 45, 0.28, 0.24, "sawtooth");
+        else if (kind === "miss") this.tone(210, 120, 0.14, 0.15, "triangle");
+        else if (kind === "beat") this.tone(120, 65, 0.05, 0.09);
+        else if (kind === "lane") {
+          const freq = LANE_FREQS[(lane - 1) % LANE_FREQS.length];
+          this.tone(freq, freq * 1.01, 0.14, 0.17);
+        } else if (kind === "start") {
+          this.tone(523, 523, 0.07, 0.14);
+          setTimeout(() => this.tone(784, 784, 0.12, 0.16), 80);
+        } else if (kind === "gameover") {
+          this.tone(440, 415, 0.12, 0.15);
+          setTimeout(() => this.tone(262, 196, 0.24, 0.16), 130);
+        }
+      }
+    }
+    const sound = new WebSound();
+
+    // Game state
+    let mode = "fruit"; // "fruit" | "rhythm"
+    let state = "READY"; // "READY" | "PLAYING" | "GAME_OVER"
+    let score = 0;
+    let combo = 0;
+    let maxCombo = 0;
+    let lives = 3;
+    let elapsed = 0;
+    let spawnTimer = 0.3;
+    let beatTimer = 0.3;
+    let prevLane = 0;
+    let activeLane = 0;
+    let lastSliceAt = -10;
+    let flashTtl = 0;
+
+    let fruits = [];
+    let halves = [];
+    let notes = [];
+    let particles = [];
+    let popups = [];
+    const trails = new Map(); // pointerId or "cam_0"/"cam_1" -> [{x,y}]
+
+    // Camera finger tracking state
+    let cameraMode = false;
+    let handLandmarker = null;
+    let camStream = null;
+    let lastVideoTime = -1;
+    let camFingerCount = 0;
+
+    function getBest(m) {
+      return Number(localStorage.getItem(`ml_game_best_${m}`) || 0);
+    }
+    function setBest(m, val) {
+      const best = getBest(m);
+      if (val > best) {
+        localStorage.setItem(`ml_game_best_${m}`, String(val));
+        return true;
+      }
+      return false;
+    }
+
+    function updateHud() {
+      hudScore.textContent = `Score: ${score}`;
+      hudCombo.textContent = `x${combo}`;
+      hudLives.textContent = `Lives: ${lives}`;
+    }
+
+    function showMenu(isGameOver = false, isNewBest = false) {
+      const isFruit = mode === "fruit";
+      menuTitle.textContent = isGameOver
+        ? `${isFruit ? "Fruit Slicer" : "Rhythm Tapper"} - Game Over`
+        : isFruit ? "Fruit Slicer" : "Rhythm Lane Tapper";
+      menuDesc.textContent = isFruit
+        ? (cameraMode
+            ? "Wave your index finger in front of the selfie camera to slice fruit!"
+            : "Swipe your finger across the screen to slice fruit and avoid bombs!")
+        : (cameraMode
+            ? "Raise 1-5 fingers (or tap lanes) to hit falling notes!"
+            : "Tap lanes 1-5 at the bottom line as notes arrive!");
+      if (isGameOver) {
+        menuScore.style.display = "block";
+        menuScore.textContent = `Score: ${score}  (Max x${maxCombo})`;
+      } else {
+        menuScore.style.display = "none";
+      }
+      const best = getBest(mode);
+      menuBest.textContent = isNewBest ? `NEW BEST: ${best}!` : `Best: ${best}`;
+      startBtn.textContent = isGameOver ? "Play Again" : "Play Now";
+      switchModeBtn.textContent = isFruit ? "Switch to Rhythm" : "Switch to Fruit Slicer";
+      menuOverlay.classList.remove("hidden");
+    }
+
+    function startGame() {
+      sound.unlock();
+      state = "PLAYING";
+      score = 0;
+      combo = 0;
+      maxCombo = 0;
+      lives = mode === "fruit" ? 3 : 5;
+      elapsed = 0;
+      spawnTimer = 0.25;
+      beatTimer = 0.25;
+      prevLane = 0;
+      flashTtl = 0;
+      fruits = [];
+      halves = [];
+      notes = [];
+      particles = [];
+      popups = [];
+      menuOverlay.classList.add("hidden");
+      updateHud();
+      sound.play("start");
+    }
+
+    function endGame() {
+      if (state === "GAME_OVER") return;
+      state = "GAME_OVER";
+      const isNewBest = setBest(mode, score);
+      sound.play("gameover");
+      showMenu(true, isNewBest);
+    }
+
+    function spawnBurst(x, y, color, count = 12) {
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 80 + Math.random() * 180;
+        particles.push({
+          x, y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 60,
+          r: 3 + Math.random() * 4,
+          color,
+          ttl: 0.55,
+        });
+      }
+    }
+
+    function segCircleHit(p1, p2, cx, cy, r) {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(p2.x - cx, p2.y - cy) <= r;
+      const t = Math.max(0, Math.min(1, ((cx - p1.x) * dx + (cy - p1.y) * dy) / lenSq));
+      const px = p1.x + t * dx;
+      const py = p1.y + t * dy;
+      return Math.hypot(px - cx, py - cy) <= r;
+    }
+
+    // Touch / Mouse input
+    function pushTrail(id, x, y) {
+      let t = trails.get(id);
+      if (!t) {
+        t = [];
+        trails.set(id, t);
+      }
+      t.push({ x, y });
+      if (t.length > 10) t.shift();
+    }
+
+    function triggerRhythmLane(lane) {
+      if (state !== "PLAYING" || mode !== "rhythm") return;
+      activeLane = lane;
+      const hitY = height * 0.82;
+      const perfectWin = Math.max(24, height * 0.055);
+      const goodWin = Math.max(54, height * 0.115);
+      const laneW = width / 5;
+
+      for (const note of notes) {
+        if (!note.hit && note.lane === lane && Math.abs(note.y - hitY) <= goodWin) {
+          note.hit = true;
+          combo += 1;
+          maxCombo = Math.max(maxCombo, combo);
+          const isPerfect = Math.abs(note.y - hitY) <= perfectWin;
+          const pts = (isPerfect ? 30 : 15) * (1 + Math.floor(combo / 5));
+          score += pts;
+          const cx = (lane - 0.5) * laneW;
+          const color = LANE_COLORS[lane - 1];
+          spawnBurst(cx, hitY, color, isPerfect ? 14 : 8);
+          popups.push({ x: cx, y: hitY - 28, text: `${isPerfect ? "PERFECT!" : "GOOD!"} +${pts}`, color, ttl: 0.75 });
+          sound.play("lane", lane);
+          updateHud();
+          return;
+        }
+      }
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      sound.unlock();
+      if (mode === "rhythm" && state === "PLAYING") {
+        const lane = Math.min(5, Math.max(1, Math.floor((e.clientX / width) * 5) + 1));
+        triggerRhythmLane(lane);
+      } else {
+        pushTrail(e.pointerId, e.clientX, e.clientY);
+      }
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (e.buttons === 0 && e.pointerType === "mouse") return;
+      if (mode === "fruit") {
+        pushTrail(e.pointerId, e.clientX, e.clientY);
+      }
+    });
+
+    function endPointer(e) {
+      trails.delete(e.pointerId);
+      if (mode === "rhythm" && !cameraMode) activeLane = 0;
+    }
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    window.addEventListener("keydown", (e) => {
+      if (mode === "rhythm" && state === "PLAYING" && e.key >= "1" && e.key <= "5") {
+        triggerRhythmLane(Number(e.key));
+      } else if (e.code === "Space" && state !== "PLAYING") {
+        startGame();
+      }
+    });
+
+    // Camera Hand Tracking (optional on HTTPS / localhost)
+    function distPx(a, b) {
+      return Math.hypot((a.x - b.x) * width, (a.y - b.y) * height);
+    }
+
+    function countFingersJS(lm) {
+      const wrist = lm[0];
+      let count = 0;
+      if (distPx(lm[4], lm[17]) > distPx(lm[3], lm[17]) && distPx(lm[4], wrist) > distPx(lm[3], wrist)) {
+        count++;
+      }
+      const joints = [[6, 7, 8], [10, 11, 12], [14, 15, 16], [18, 19, 20]];
+      for (const [pip, dip, tip] of joints) {
+        const dtTip = distPx(lm[tip], wrist);
+        if (dtTip > distPx(lm[pip], wrist) && dtTip > distPx(lm[dip], wrist)) count++;
+      }
+      return count;
+    }
+
+    async function toggleCamera() {
+      if (cameraMode) {
+        cameraMode = false;
+        if (camStream) {
+          camStream.getTracks().forEach((t) => t.stop());
+          camStream = null;
+        }
+        trails.delete("cam_0");
+        trails.delete("cam_1");
+        inputBtn.textContent = "Touch";
+        inputBtn.classList.remove("active");
+        showToast("Switched to Touch Swipe");
+        return;
+      }
+
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        showToast("Camera needs HTTPS (use GitHub Pages) — Touch works now!");
+        return;
+      }
+
+      inputBtn.textContent = "Loading...";
+      try {
+        if (!handLandmarker) {
+          const { FilesetResolver, HandLandmarker } = await import(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs"
+          );
+          const vision = await FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+          );
+          handLandmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath:
+                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",
+              delegate: "GPU",
+            },
+            runningMode: "VIDEO",
+            numHands: 2,
+          });
+        }
+        camStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: false,
+        });
+        video.srcObject = camStream;
+        await video.play();
+        cameraMode = true;
+        inputBtn.textContent = "Camera";
+        inputBtn.classList.add("active");
+        showToast("Camera active — wave your finger to slice!");
+      } catch (err) {
+        console.error(err);
+        cameraMode = false;
+        inputBtn.textContent = "Touch";
+        inputBtn.classList.remove("active");
+        showToast("Camera unavailable — using Touch Swipe");
+      }
+    }
+
+    modeBtn.addEventListener("click", () => {
+      mode = mode === "fruit" ? "rhythm" : "fruit";
+      modeBtn.textContent = mode === "fruit" ? "Fruit Slicer" : "Rhythm Tapper";
+      state = "READY";
+      trails.clear();
+      showMenu(false, false);
+    });
+    switchModeBtn.addEventListener("click", () => modeBtn.click());
+    inputBtn.addEventListener("click", toggleCamera);
+    soundBtn.addEventListener("click", () => {
+      sound.muted = !sound.muted;
+      soundBtn.textContent = sound.muted ? "Sound: OFF" : "Sound: ON";
+    });
+    startBtn.addEventListener("click", startGame);
+
+    function spawnFruitWave() {
+      const diff = Math.min(2.0, elapsed / 35);
+      const count = 1 + (Math.random() < 0.45 + diff * 0.25 ? 1 : 0);
+      const gravity = height * 1.15;
+
+      for (let i = 0; i < count; i++) {
+        const margin = Math.max(40, width * 0.12);
+        const x = margin + Math.random() * Math.max(20, width - margin * 2);
+        const y = height + 30;
+        const targetX = width * (0.2 + Math.random() * 0.6);
+        const peak = height * (0.48 + Math.random() * 0.34);
+        const vy = -Math.sqrt(2 * gravity * peak);
+        const flight = (2 * Math.abs(vy)) / gravity;
+        const vx = (targetX - x) / Math.max(flight, 0.5);
+        const isBomb = elapsed > 2.5 && Math.random() < 0.14 + diff * 0.06;
+        const radius = Math.max(24, Math.min(width, height) * 0.068);
+        const preset = FRUITS[Math.floor(Math.random() * FRUITS.length)];
+
+        fruits.push({
+          x, y, vx, vy, radius,
+          isBomb,
+          color: isBomb ? "#2d2d34" : preset.color,
+          highlight: isBomb ? "#ff3c3c" : preset.highlight,
+          points: isBomb ? 0 : preset.points,
+        });
+      }
+    }
+
+    let lastTime = performance.now();
+    function tick(now) {
+      const dt = Math.max(0.001, Math.min(0.05, (now - lastTime) / 1000));
+      lastTime = now;
+
+      // Camera inference step
+      if (cameraMode && handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        const res = handLandmarker.detectForVideo(video, now);
+        let totalFingers = 0;
+        const activeCamKeys = new Set();
+        if (res.landmarks) {
+          res.landmarks.forEach((lm, idx) => {
+            totalFingers += countFingersJS(lm);
+            const key = `cam_${idx}`;
+            activeCamKeys.add(key);
+            // Mirror X for natural selfie interaction
+            const px = (1 - lm[8].x) * width;
+            const py = lm[8].y * height;
+            pushTrail(key, px, py);
+          });
+        }
+        for (const k of ["cam_0", "cam_1"]) {
+          if (!activeCamKeys.has(k)) trails.delete(k);
+        }
+        camFingerCount = totalFingers;
+        if (mode === "rhythm" && state === "PLAYING" && totalFingers >= 1 && totalFingers <= 5) {
+          triggerRhythmLane(totalFingers);
+        } else if (mode === "rhythm") {
+          activeLane = totalFingers >= 1 && totalFingers <= 5 ? totalFingers : 0;
+        }
+      }
+
+      // Physics & game update
+      const gravity = height * 1.15;
+      flashTtl = Math.max(0, flashTtl - dt);
+      particles = particles.filter((p) => {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += gravity * 0.65 * dt;
+        p.ttl -= dt;
+        return p.ttl > 0;
+      });
+      popups = popups.filter((p) => {
+        p.y -= 55 * dt;
+        p.ttl -= dt;
+        return p.ttl > 0;
+      });
+
+      if (state === "PLAYING") {
+        elapsed += dt;
+        if (mode === "fruit") {
+          spawnTimer -= dt;
+          if (spawnTimer <= 0) {
+            spawnFruitWave();
+            const minGap = Math.max(0.55, 1.3 - Math.min(0.65, elapsed / 45));
+            spawnTimer = minGap + Math.random() * 0.45;
+          }
+
+          halves = halves.filter((h) => {
+            h.x += h.vx * dt;
+            h.y += h.vy * dt;
+            h.vy += gravity * dt;
+            h.ttl -= dt;
+            return h.ttl > 0 && h.y < height + 80;
+          });
+
+          const segs = [];
+          for (const t of trails.values()) {
+            if (t.length >= 2) segs.push([t[t.length - 2], t[t.length - 1]]);
+          }
+
+          let slicedCount = 0;
+          fruits = fruits.filter((f) => {
+            f.x += f.vx * dt;
+            f.y += f.vy * dt;
+            f.vy += gravity * dt;
+
+            const hit = segs.some(([a, b]) => segCircleHit(a, b, f.x, f.y, f.radius * 1.18));
+            if (hit) {
+              if (f.isBomb) {
+                lives -= 1;
+                combo = 0;
+                flashTtl = 0.25;
+                sound.play("bomb");
+                spawnBurst(f.x, f.y, "#ff4040", 18);
+                popups.push({ x: f.x, y: f.y, text: "BOOM! -1", color: "#ff5a5a", ttl: 0.85 });
+                updateHud();
+                if (lives <= 0) endGame();
+                return false;
+              }
+              slicedCount++;
+              const secNow = now / 1000;
+              combo = secNow - lastSliceAt <= 0.45 ? combo + 1 : 1;
+              lastSliceAt = secNow;
+              maxCombo = Math.max(maxCombo, combo);
+              const bonus = combo >= 2 ? (combo - 1) * 5 : 0;
+              const gained = f.points + bonus;
+              score += gained;
+              spawnBurst(f.x, f.y, f.color, 13);
+              halves.push({ x: f.x - 8, y: f.y, vx: f.vx - 90, vy: f.vy - 40, r: f.radius, color: f.color, start: Math.PI, ttl: 0.85 });
+              halves.push({ x: f.x + 8, y: f.y, vx: f.vx + 90, vy: f.vy - 40, r: f.radius, color: f.color, start: 0, ttl: 0.85 });
+              popups.push({ x: f.x, y: f.y - 12, text: combo >= 2 ? `+${gained} x${combo}!` : `+${gained}`, color: f.highlight, ttl: 0.75 });
+              updateHud();
+              return false;
+            }
+
+            if (f.y > height + f.radius + 40 && f.vy > 0) {
+              if (!f.isBomb) {
+                lives -= 1;
+                combo = 0;
+                sound.play("miss");
+                popups.push({ x: Math.max(40, Math.min(width - 40, f.x)), y: height - 60, text: "MISSED!", color: "#ff8c42", ttl: 0.7 });
+                updateHud();
+                if (lives <= 0) endGame();
+              }
+              return false;
+            }
+            return true;
+          });
+
+          if (slicedCount > 0) sound.play(combo >= 3 ? "combo" : "slice");
+        } else {
+          // Rhythm Tapper update
+          const bpm = Math.min(132, 86 + elapsed * 0.75);
+          const interval = 60 / bpm;
+          const speed = height * (0.34 + Math.min(0.24, elapsed * 0.004));
+          const hitY = height * 0.82;
+          const goodWin = Math.max(54, height * 0.115);
+          const laneW = width / 5;
+
+          beatTimer -= dt;
+          if (beatTimer <= 0) {
+            beatTimer += interval;
+            const choices = [1, 2, 3, 4, 5].filter((l) => l !== prevLane);
+            const lane = choices[Math.floor(Math.random() * choices.length)];
+            prevLane = lane;
+            notes.push({ lane, y: -24, hit: false });
+            sound.play("beat");
+          }
+
+          notes = notes.filter((n) => {
+            n.y += speed * dt;
+            if (n.hit) return false;
+            if (n.y > hitY + goodWin + 18) {
+              lives -= 1;
+              combo = 0;
+              const cx = (n.lane - 0.5) * laneW;
+              popups.push({ x: cx, y: hitY - 20, text: "MISS", color: "#ff6666", ttl: 0.7 });
+              sound.play("miss");
+              updateHud();
+              if (lives <= 0) endGame();
+              return false;
+            }
+            return true;
+          });
+        }
+      }
+
+      // Render pure solid color background
+      ctx.fillStyle = BG_COLOR;
+      ctx.fillRect(0, 0, width, height);
+
+      if (mode === "rhythm") {
+        const laneW = width / 5;
+        const hitY = height * 0.82;
+        const noteR = Math.max(18, Math.min(laneW * 0.34, height * 0.055));
+
+        for (let lane = 1; lane <= 5; lane++) {
+          const x1 = (lane - 1) * laneW;
+          if (lane === activeLane) {
+            ctx.fillStyle = LANE_COLORS[lane - 1] + "28";
+            ctx.fillRect(x1, 0, laneW, height);
+          }
+          if (lane < 5) {
+            ctx.strokeStyle = "rgba(255,255,255,0.1)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(lane * laneW, 0);
+            ctx.lineTo(lane * laneW, height);
+            ctx.stroke();
+          }
+        }
+
+        ctx.strokeStyle = "rgba(255,255,255,0.75)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(0, hitY);
+        ctx.lineTo(width, hitY);
+        ctx.stroke();
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        for (let lane = 1; lane <= 5; lane++) {
+          const cx = (lane - 0.5) * laneW;
+          const color = LANE_COLORS[lane - 1];
+          const active = lane === activeLane;
+          ctx.beginPath();
+          ctx.arc(cx, hitY, noteR + (active ? 4 : 0), 0, Math.PI * 2);
+          if (active) {
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.fillStyle = "#111";
+          } else {
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 3;
+            ctx.stroke();
+            ctx.fillStyle = color;
+          }
+          ctx.font = `bold ${Math.round(noteR * 0.9)}px sans-serif`;
+          ctx.fillText(String(lane), cx, hitY);
+        }
+
+        for (const n of notes) {
+          const cx = (n.lane - 0.5) * laneW;
+          const color = LANE_COLORS[n.lane - 1];
+          ctx.beginPath();
+          ctx.arc(cx, n.y, noteR, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.fillStyle = "#111";
+          ctx.font = `bold ${Math.round(noteR * 0.85)}px sans-serif`;
+          ctx.fillText(String(n.lane), cx, n.y);
+        }
+      } else {
+        for (const h of halves) {
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, h.r, h.start, h.start + Math.PI);
+          ctx.fillStyle = h.color;
+          ctx.fill();
+        }
+        for (const f of fruits) {
+          ctx.beginPath();
+          ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+          ctx.fillStyle = f.color;
+          ctx.fill();
+          ctx.lineWidth = f.isBomb ? 3 : 2;
+          ctx.strokeStyle = f.isBomb ? "#ff3232" : "#ffffff";
+          ctx.stroke();
+
+          if (f.isBomb) {
+            ctx.strokeStyle = "#ff4545";
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(f.x - 10, f.y - 10);
+            ctx.lineTo(f.x + 10, f.y + 10);
+            ctx.moveTo(f.x - 10, f.y + 10);
+            ctx.lineTo(f.x + 10, f.y - 10);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(f.x, f.y - f.radius - 6, 4, 0, Math.PI * 2);
+            ctx.fillStyle = "#ffd000";
+            ctx.fill();
+          } else {
+            ctx.beginPath();
+            ctx.arc(f.x - f.radius * 0.32, f.y - f.radius * 0.32, Math.max(4, f.radius * 0.24), 0, Math.PI * 2);
+            ctx.fillStyle = f.highlight;
+            ctx.fill();
+          }
+        }
+      }
+
+      // Particles & popups
+      for (const p of particles) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+      }
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 20px sans-serif";
+      for (const p of popups) {
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#000";
+        ctx.strokeText(p.text, p.x, p.y);
+        ctx.fillStyle = p.color;
+        ctx.fillText(p.text, p.x, p.y);
+      }
+
+      // Finger blade trails
+      for (const pts of trails.values()) {
+        if (pts.length >= 2) {
+          ctx.lineCap = "round";
+          for (let i = 1; i < pts.length; i++) {
+            ctx.strokeStyle = "#78f0ff";
+            ctx.lineWidth = 2 + (i / pts.length) * 9;
+            ctx.beginPath();
+            ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+            ctx.lineTo(pts[i].x, pts[i].y);
+            ctx.stroke();
+          }
+        }
+        if (pts.length > 0) {
+          const tip = pts[pts.length - 1];
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 7, 0, Math.PI * 2);
+          ctx.fillStyle = "#ffffff";
+          ctx.fill();
+        }
+      }
+
+      if (flashTtl > 0) {
+        ctx.fillStyle = "rgba(255, 30, 30, 0.28)";
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      requestAnimationFrame(tick);
+    }
+
+    showMenu(false, false);
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>

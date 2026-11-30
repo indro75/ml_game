@@ -1,28 +1,29 @@
 # ml_game
 
-Real-time webcam **Fruit Slicer**, **Rhythm Lane Tapper**, **finger counter**, **face identity recognizer**, and **visitor entry logger** built with OpenCV (`YuNet` + `SFace`), MediaPipe (`HandLandmarker`), and synthesized audio (`sounddevice`).
+Real-time **Fruit Slicer** and **Rhythm Lane Tapper** with finger tracking on a clean solid-color arena, plus a mobile-ready web version.
 
-## Setup
+## Desktop App (Webcam Finger Tracking)
 
 ```bash
 pip install -r requirements.txt
 python fingerAndFaceRecog.py
 ```
 
-The required models (`hand_landmarker.task`, `face_detection_yunet_2023mar.onnx`, and `face_recognition_sface_2021dec.onnx`) are included in the repository and also download automatically if missing.
+- Renders a clean **solid color background** (`#141822`) focused purely on detecting your finger and slicing fruits (press **`B`** anytime to toggle the camera feed back on).
+- **`M`**: Switch between `Fruit Slicer`, `Rhythm Lane Tapper`, and `Monitor` mode (full face recognition & entry logging).
+- **`B`**: Toggle Solid Color Background vs. Camera Feed.
+- **`Space`** *(or hold 5 fingers for ~1s)*: Start / Restart round.
+- **`E`**: Enroll visible face (`faces/<Name>/`).
+- **`A`**: Mute / Unmute sound effects.
+- **`Q` / `Esc`**: Quit.
 
-## Game Modes & Features
+## Mobile Phone Version (`docs/index.html`)
 
-- **Fruit Slicer** *(Default)*: Swipe your index fingertip across the screen to slice flying fruit and build combos while avoiding bombs.
-- **Rhythm Lane Tapper**: Notes fall down 5 musical lanes (`1`–`5`). Raise `1` to `5` fingers matching a lane as its note hits the target line.
-- **Monitor Mode**: Classic finger counter, face recognition, and entry log view.
-- **Face Recognition Login & Leaderboards**: Enrolled players (`faces/<Name>.jpg` or `faces/<Name>/*.jpg`) are logged in automatically, with high scores saved per player in `logs/highscores.csv`.
-- **Automatic Entry Logging**: Whenever anyone enters the camera view, their timestamp, name, confidence, finger count, and a face snapshot are saved to `logs/entries.csv` and `logs/faces/YYYY-MM-DD/`.
+### Option 1 — Play via Local Wi-Fi
+```bash
+python mobile_server.py
+```
+Open the printed `http://<your-PC-IP>:8000` URL on your phone browser (Touch Swipe works immediately at 60 FPS).
 
-## Controls
-
-- **`M`**: Cycle mode (`Fruit Slicer` -> `Rhythm Lane Tapper` -> `Monitor Only`)
-- **`Space`** *(or hold 5 fingers for ~1s)*: Start / Restart the current game
-- **`E`**: Enroll a visible face by typing their name directly in the webcam window and pressing **`Enter`** (**`Esc`** cancels)
-- **`A`**: Mute / Unmute sound effects
-- **`Q` / `Esc`**: Quit
+### Option 2 — GitHub Pages (Supports Phone Selfie-Camera Hand Tracking too!)
+Enable **GitHub Pages** (`Settings -> Pages -> Deploy from branch: main / docs`) and open `https://indro75.github.io/ml_game/` on your phone. On HTTPS, tap **Touch** -> **Camera** to slice fruit by waving your finger in front of your phone's selfie camera!

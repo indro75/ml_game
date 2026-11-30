@@ -310,9 +310,10 @@ def draw_panel_box(
     x2, y2 = min(w, x2), min(h, y2)
     if x2 <= x1 or y2 <= y1:
         return
-    overlay = frame.copy()
-    cv2.rectangle(overlay, (x1, y1), (x2, y2), color, -1)
-    cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0, frame)
+    roi = frame[y1:y2, x1:x2]
+    tint = np.empty_like(roi)
+    tint[:] = color
+    cv2.addWeighted(tint, alpha, roi, 1.0 - alpha, 0, dst=roi)
 
 
 class BaseArcadeGame:
@@ -953,14 +954,12 @@ class RhythmTapperGame(BaseArcadeGame):
         hit_y = int(h * 0.80)
         note_r = max(18, int(min(lane_w, h) * 0.14))
 
-        # Subtle lane dividers and active finger-count column highlight
-        overlay = frame.copy()
+        # Subtle lane dividers and active finger-count column highlight (ROI-only blend)
         for lane in range(1, 6):
-            x1 = int((lane - 1) * lane_w)
-            x2 = int(lane * lane_w)
             if lane == self.active_lane or lane in self.lane_flash:
-                cv2.rectangle(overlay, (x1, 0), (x2, h), LANE_COLORS[lane - 1], -1)
-        cv2.addWeighted(overlay, 0.18, frame, 0.82, 0, frame)
+                x1 = int((lane - 1) * lane_w)
+                x2 = int(lane * lane_w)
+                draw_panel_box(frame, x1, 0, x2, h, alpha=0.18, color=LANE_COLORS[lane - 1])
 
         for lane in range(1, 5):
             lx = int(lane * lane_w)
