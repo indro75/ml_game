@@ -3,13 +3,14 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>Finger Slice & Rhythm Tapper</title>
+  <title>Camera Finger Slice & Rhythm Tapper</title>
   <style>
     :root {
       --bg: #141822;
       --panel: rgba(24, 30, 44, 0.92);
       --border: rgba(120, 200, 255, 0.28);
       --accent: #3de8c4;
+      --warn: #ffbe3c;
       --text: #f2f6ff;
       --muted: #9eb0d1;
     }
@@ -30,6 +31,17 @@
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       touch-action: none;
+    }
+
+    #webcam {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      opacity: 0;
+      pointer-events: none;
+      z-index: -1;
     }
 
     #gameCanvas {
@@ -72,6 +84,16 @@
       backdrop-filter: blur(8px);
     }
 
+    .pill.ready {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .pill.waiting {
+      border-color: var(--warn);
+      color: var(--warn);
+    }
+
     button.pill {
       cursor: pointer;
       transition: transform 0.1s ease, border-color 0.15s ease;
@@ -102,7 +124,7 @@
     }
 
     .card {
-      width: min(420px, 100%);
+      width: min(440px, 100%);
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 20px;
@@ -114,15 +136,33 @@
 
     .card h1 {
       margin: 0 0 8px;
-      font-size: 26px;
+      font-size: 24px;
       color: var(--accent);
     }
 
     .card p {
-      margin: 0 0 14px;
+      margin: 0 0 12px;
       color: var(--muted);
       font-size: 14px;
       line-height: 1.45;
+    }
+
+    .cam-status {
+      display: inline-block;
+      margin: 6px 0 10px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(61, 232, 196, 0.12);
+      border: 1px solid rgba(61, 232, 196, 0.35);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+    }
+
+    .cam-status.error {
+      background: rgba(255, 90, 90, 0.14);
+      border-color: rgba(255, 90, 90, 0.45);
+      color: #ff9a9a;
     }
 
     .score-line {
@@ -134,7 +174,7 @@
     .best-line {
       font-size: 14px;
       color: #ffd369;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
 
     .btn-row {
@@ -142,7 +182,7 @@
       gap: 10px;
       justify-content: center;
       flex-wrap: wrap;
-      margin-top: 14px;
+      margin-top: 12px;
     }
 
     .primary-btn {
@@ -150,10 +190,15 @@
       color: #0b1620;
       border: none;
       border-radius: 999px;
-      padding: 13px 28px;
-      font-size: 16px;
+      padding: 13px 26px;
+      font-size: 15px;
       font-weight: 800;
       cursor: pointer;
+    }
+
+    .primary-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }
 
     .secondary-btn {
@@ -172,7 +217,7 @@
       bottom: calc(env(safe-area-inset-bottom, 12px) + 12px);
       left: 50%;
       transform: translateX(-50%);
-      background: rgba(15, 20, 32, 0.9);
+      background: rgba(15, 20, 32, 0.92);
       border: 1px solid var(--border);
       border-radius: 999px;
       padding: 7px 14px;
@@ -191,14 +236,6 @@
     .status-toast.visible {
       opacity: 1;
     }
-
-    #webcam {
-      position: fixed;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-      pointer-events: none;
-    }
   </style>
 </head>
 <body>
@@ -210,10 +247,10 @@
       <div class="pill" id="hudScore">Score: 0</div>
       <div class="pill" id="hudCombo">x0</div>
       <div class="pill" id="hudLives">Lives: 3</div>
+      <div class="pill waiting" id="hudHand">Cam: Starting...</div>
     </div>
     <div class="controls">
       <button class="pill active" id="modeBtn">Fruit Slicer</button>
-      <button class="pill" id="inputBtn">Touch</button>
       <button class="pill" id="soundBtn">Sound: ON</button>
     </div>
   </div>
@@ -221,11 +258,12 @@
   <div class="overlay" id="menuOverlay">
     <div class="card">
       <h1 id="menuTitle">Fruit Slicer</h1>
-      <p id="menuDesc">Swipe your finger across the screen to slice fruit and avoid bombs!</p>
+      <p id="menuDesc">Wave your finger in front of the camera to slice fruit on a solid background!</p>
+      <div class="cam-status" id="camStatus">Loading hand tracker model...</div>
       <div class="score-line" id="menuScore" style="display:none;"></div>
       <div class="best-line" id="menuBest">Best: 0</div>
       <div class="btn-row">
-        <button class="primary-btn" id="startBtn">Play Now</button>
+        <button class="primary-btn" id="startBtn">Enable Camera &amp; Play</button>
         <button class="secondary-btn" id="switchModeBtn">Switch to Rhythm</button>
       </div>
     </div>
@@ -252,13 +290,14 @@
     const menuOverlay = document.getElementById("menuOverlay");
     const menuTitle = document.getElementById("menuTitle");
     const menuDesc = document.getElementById("menuDesc");
+    const camStatusEl = document.getElementById("camStatus");
     const menuScore = document.getElementById("menuScore");
     const menuBest = document.getElementById("menuBest");
     const hudScore = document.getElementById("hudScore");
     const hudCombo = document.getElementById("hudCombo");
     const hudLives = document.getElementById("hudLives");
+    const hudHand = document.getElementById("hudHand");
     const modeBtn = document.getElementById("modeBtn");
-    const inputBtn = document.getElementById("inputBtn");
     const soundBtn = document.getElementById("soundBtn");
     const startBtn = document.getElementById("startBtn");
     const switchModeBtn = document.getElementById("switchModeBtn");
@@ -284,10 +323,10 @@
       toastEl.textContent = msg;
       toastEl.classList.add("visible");
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 2800);
+      toastTimer = setTimeout(() => toastEl.classList.remove("visible"), 3000);
     }
 
-    // Web Audio synthesizer (zero external audio files)
+    // Web Audio synthesizer
     class WebSound {
       constructor() {
         this.ctx = null;
@@ -362,14 +401,18 @@
     let notes = [];
     let particles = [];
     let popups = [];
-    const trails = new Map(); // pointerId or "cam_0"/"cam_1" -> [{x,y}]
+    const trails = new Map(); // "cam_0" | "cam_1" -> [{x,y}]
+    let latestLandmarks = [];
 
-    // Camera finger tracking state
-    let cameraMode = false;
+    // Camera & MediaPipe HandLandmarker
     let handLandmarker = null;
+    let handConnections = [];
     let camStream = null;
+    let cameraReady = false;
+    let cameraStarting = null;
+    let modelLoading = null;
     let lastVideoTime = -1;
-    let camFingerCount = 0;
+    let fiveFingerHold = 0;
 
     function getBest(m) {
       return Number(localStorage.getItem(`ml_game_best_${m}`) || 0);
@@ -389,18 +432,19 @@
       hudLives.textContent = `Lives: ${lives}`;
     }
 
+    function setCamStatus(text, isError = false) {
+      camStatusEl.textContent = text;
+      camStatusEl.classList.toggle("error", isError);
+    }
+
     function showMenu(isGameOver = false, isNewBest = false) {
       const isFruit = mode === "fruit";
       menuTitle.textContent = isGameOver
         ? `${isFruit ? "Fruit Slicer" : "Rhythm Tapper"} - Game Over`
         : isFruit ? "Fruit Slicer" : "Rhythm Lane Tapper";
       menuDesc.textContent = isFruit
-        ? (cameraMode
-            ? "Wave your index finger in front of the selfie camera to slice fruit!"
-            : "Swipe your finger across the screen to slice fruit and avoid bombs!")
-        : (cameraMode
-            ? "Raise 1-5 fingers (or tap lanes) to hit falling notes!"
-            : "Tap lanes 1-5 at the bottom line as notes arrive!");
+        ? "Show your finger to the camera to slice fruit on a clean solid background!"
+        : "Raise 1-5 fingers to the camera to hit falling notes!";
       if (isGameOver) {
         menuScore.style.display = "block";
         menuScore.textContent = `Score: ${score}  (Max x${maxCombo})`;
@@ -409,9 +453,105 @@
       }
       const best = getBest(mode);
       menuBest.textContent = isNewBest ? `NEW BEST: ${best}!` : `Best: ${best}`;
-      startBtn.textContent = isGameOver ? "Play Again" : "Play Now";
+      startBtn.textContent = cameraReady
+        ? (isGameOver ? "Play Again (or hold 5 fingers)" : "Play Now (or hold 5 fingers)")
+        : "Enable Camera & Play";
       switchModeBtn.textContent = isFruit ? "Switch to Rhythm" : "Switch to Fruit Slicer";
       menuOverlay.classList.remove("hidden");
+    }
+
+    async function ensureHandModel() {
+      if (handLandmarker) return handLandmarker;
+      if (modelLoading) return modelLoading;
+
+      modelLoading = (async () => {
+        setCamStatus("Loading MediaPipe hand tracker...");
+        const mod = await import(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs"
+        );
+        const { FilesetResolver, HandLandmarker } = mod;
+        handConnections = HandLandmarker.HAND_CONNECTIONS || [];
+
+        const vision = await FilesetResolver.forVisionTasks(
+          "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
+        );
+        const modelAssetPath =
+          "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task";
+
+        const opts = (delegate) => ({
+          baseOptions: { modelAssetPath, delegate },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.5,
+          minHandPresenceConfidence: 0.4,
+          minTrackingConfidence: 0.35,
+        });
+
+        try {
+          handLandmarker = await HandLandmarker.createFromOptions(vision, opts("GPU"));
+        } catch {
+          handLandmarker = await HandLandmarker.createFromOptions(vision, opts("CPU"));
+        }
+        return handLandmarker;
+      })();
+
+      return modelLoading;
+    }
+
+    async function startCamera() {
+      if (cameraReady && camStream) return true;
+      if (cameraStarting) return cameraStarting;
+
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setCamStatus("Camera blocked on http:// — open via HTTPS (GitHub Pages) or localhost.", true);
+        hudHand.textContent = "Cam: Needs HTTPS";
+        hudHand.className = "pill waiting";
+        showToast("Camera requires HTTPS on mobile browsers");
+        return false;
+      }
+
+      cameraStarting = (async () => {
+        try {
+          startBtn.disabled = true;
+          await ensureHandModel();
+          setCamStatus("Opening front camera...");
+          camStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: "user",
+              width: { ideal: 640 },
+              height: { ideal: 480 },
+              frameRate: { ideal: 30 },
+            },
+            audio: false,
+          });
+          video.srcObject = camStream;
+          await video.play();
+          cameraReady = true;
+          setCamStatus("Camera active — show your hand!");
+          hudHand.textContent = "Show Hand";
+          hudHand.className = "pill waiting";
+          startBtn.textContent = state === "GAME_OVER" ? "Play Again (or hold 5 fingers)" : "Play Now (or hold 5 fingers)";
+          return true;
+        } catch (err) {
+          console.error(err);
+          cameraReady = false;
+          setCamStatus("Camera permission denied or unavailable.", true);
+          hudHand.textContent = "Cam: Blocked";
+          hudHand.className = "pill waiting";
+          showToast("Allow camera permission to play");
+          return false;
+        } finally {
+          startBtn.disabled = false;
+          cameraStarting = null;
+        }
+      })();
+      return cameraStarting;
+    }
+
+    async function handleStartClick() {
+      sound.unlock();
+      const ok = await startCamera();
+      if (ok) startGame();
     }
 
     function startGame() {
@@ -425,6 +565,7 @@
       spawnTimer = 0.25;
       beatTimer = 0.25;
       prevLane = 0;
+      fiveFingerHold = 0;
       flashTtl = 0;
       fruits = [];
       halves = [];
@@ -470,7 +611,6 @@
       return Math.hypot(px - cx, py - cy) <= r;
     }
 
-    // Touch / Mouse input
     function pushTrail(id, x, y) {
       let t = trails.get(id);
       if (!t) {
@@ -483,7 +623,6 @@
 
     function triggerRhythmLane(lane) {
       if (state !== "PLAYING" || mode !== "rhythm") return;
-      activeLane = lane;
       const hitY = height * 0.82;
       const perfectWin = Math.max(24, height * 0.055);
       const goodWin = Math.max(54, height * 0.115);
@@ -508,41 +647,10 @@
       }
     }
 
-    canvas.addEventListener("pointerdown", (e) => {
-      sound.unlock();
-      if (mode === "rhythm" && state === "PLAYING") {
-        const lane = Math.min(5, Math.max(1, Math.floor((e.clientX / width) * 5) + 1));
-        triggerRhythmLane(lane);
-      } else {
-        pushTrail(e.pointerId, e.clientX, e.clientY);
-      }
-    });
-
-    canvas.addEventListener("pointermove", (e) => {
-      if (e.buttons === 0 && e.pointerType === "mouse") return;
-      if (mode === "fruit") {
-        pushTrail(e.pointerId, e.clientX, e.clientY);
-      }
-    });
-
-    function endPointer(e) {
-      trails.delete(e.pointerId);
-      if (mode === "rhythm" && !cameraMode) activeLane = 0;
-    }
-    canvas.addEventListener("pointerup", endPointer);
-    canvas.addEventListener("pointercancel", endPointer);
-
-    window.addEventListener("keydown", (e) => {
-      if (mode === "rhythm" && state === "PLAYING" && e.key >= "1" && e.key <= "5") {
-        triggerRhythmLane(Number(e.key));
-      } else if (e.code === "Space" && state !== "PLAYING") {
-        startGame();
-      }
-    });
-
-    // Camera Hand Tracking (optional on HTTPS / localhost)
     function distPx(a, b) {
-      return Math.hypot((a.x - b.x) * width, (a.y - b.y) * height);
+      const vw = video.videoWidth || width;
+      const vh = video.videoHeight || height;
+      return Math.hypot((a.x - b.x) * vw, (a.y - b.y) * vh);
     }
 
     function countFingersJS(lm) {
@@ -559,64 +667,6 @@
       return count;
     }
 
-    async function toggleCamera() {
-      if (cameraMode) {
-        cameraMode = false;
-        if (camStream) {
-          camStream.getTracks().forEach((t) => t.stop());
-          camStream = null;
-        }
-        trails.delete("cam_0");
-        trails.delete("cam_1");
-        inputBtn.textContent = "Touch";
-        inputBtn.classList.remove("active");
-        showToast("Switched to Touch Swipe");
-        return;
-      }
-
-      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-        showToast("Camera needs HTTPS (use GitHub Pages) — Touch works now!");
-        return;
-      }
-
-      inputBtn.textContent = "Loading...";
-      try {
-        if (!handLandmarker) {
-          const { FilesetResolver, HandLandmarker } = await import(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs"
-          );
-          const vision = await FilesetResolver.forVisionTasks(
-            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-          );
-          handLandmarker = await HandLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath:
-                "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task",
-              delegate: "GPU",
-            },
-            runningMode: "VIDEO",
-            numHands: 2,
-          });
-        }
-        camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false,
-        });
-        video.srcObject = camStream;
-        await video.play();
-        cameraMode = true;
-        inputBtn.textContent = "Camera";
-        inputBtn.classList.add("active");
-        showToast("Camera active — wave your finger to slice!");
-      } catch (err) {
-        console.error(err);
-        cameraMode = false;
-        inputBtn.textContent = "Touch";
-        inputBtn.classList.remove("active");
-        showToast("Camera unavailable — using Touch Swipe");
-      }
-    }
-
     modeBtn.addEventListener("click", () => {
       mode = mode === "fruit" ? "rhythm" : "fruit";
       modeBtn.textContent = mode === "fruit" ? "Fruit Slicer" : "Rhythm Tapper";
@@ -625,12 +675,11 @@
       showMenu(false, false);
     });
     switchModeBtn.addEventListener("click", () => modeBtn.click());
-    inputBtn.addEventListener("click", toggleCamera);
     soundBtn.addEventListener("click", () => {
       sound.muted = !sound.muted;
       soundBtn.textContent = sound.muted ? "Sound: OFF" : "Sound: ON";
     });
-    startBtn.addEventListener("click", startGame);
+    startBtn.addEventListener("click", handleStartClick);
 
     function spawnFruitWave() {
       const diff = Math.min(2.0, elapsed / 35);
@@ -665,14 +714,16 @@
       const dt = Math.max(0.001, Math.min(0.05, (now - lastTime) / 1000));
       lastTime = now;
 
-      // Camera inference step
-      if (cameraMode && handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+      // Camera finger detection every new video frame
+      if (cameraReady && handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
         lastVideoTime = video.currentTime;
         const res = handLandmarker.detectForVideo(video, now);
         let totalFingers = 0;
         const activeCamKeys = new Set();
-        if (res.landmarks) {
-          res.landmarks.forEach((lm, idx) => {
+        latestLandmarks = res.landmarks || [];
+
+        if (latestLandmarks.length > 0) {
+          latestLandmarks.forEach((lm, idx) => {
             totalFingers += countFingersJS(lm);
             const key = `cam_${idx}`;
             activeCamKeys.add(key);
@@ -681,15 +732,30 @@
             const py = lm[8].y * height;
             pushTrail(key, px, py);
           });
+          hudHand.textContent = `Fingers: ${totalFingers}`;
+          hudHand.className = "pill ready";
+        } else {
+          hudHand.textContent = "Show Hand";
+          hudHand.className = "pill waiting";
         }
+
         for (const k of ["cam_0", "cam_1"]) {
           if (!activeCamKeys.has(k)) trails.delete(k);
         }
-        camFingerCount = totalFingers;
-        if (mode === "rhythm" && state === "PLAYING" && totalFingers >= 1 && totalFingers <= 5) {
-          triggerRhythmLane(totalFingers);
-        } else if (mode === "rhythm") {
-          activeLane = totalFingers >= 1 && totalFingers <= 5 ? totalFingers : 0;
+
+        activeLane = totalFingers >= 1 && totalFingers <= 5 ? totalFingers : 0;
+        if (state === "PLAYING" && mode === "rhythm" && activeLane > 0) {
+          triggerRhythmLane(activeLane);
+        }
+
+        // Hands-free start by holding 5 fingers when camera is active
+        if (state !== "PLAYING") {
+          if (totalFingers >= 5) {
+            fiveFingerHold += dt;
+            if (fiveFingerHold >= 0.85) startGame();
+          } else {
+            fiveFingerHold = Math.max(0, fiveFingerHold - dt * 2);
+          }
         }
       }
 
@@ -823,6 +889,25 @@
       ctx.fillStyle = BG_COLOR;
       ctx.fillRect(0, 0, width, height);
 
+      // Subtle camera-detected hand silhouette on solid background
+      if (latestLandmarks.length > 0 && handConnections.length > 0) {
+        ctx.strokeStyle = "rgba(110, 150, 190, 0.38)";
+        ctx.lineWidth = 2;
+        for (const lm of latestLandmarks) {
+          for (const c of handConnections) {
+            const s = c.start ?? c[0];
+            const e = c.end ?? c[1];
+            const a = lm[s];
+            const b = lm[e];
+            if (!a || !b) continue;
+            ctx.beginPath();
+            ctx.moveTo((1 - a.x) * width, a.y * height);
+            ctx.lineTo((1 - b.x) * width, b.y * height);
+            ctx.stroke();
+          }
+        }
+      }
+
       if (mode === "rhythm") {
         const laneW = width / 5;
         const hitY = height * 0.82;
@@ -943,7 +1028,7 @@
         ctx.fillText(p.text, p.x, p.y);
       }
 
-      // Finger blade trails
+      // Camera-detected finger blade trails & reticle
       for (const pts of trails.values()) {
         if (pts.length >= 2) {
           ctx.lineCap = "round";
@@ -959,7 +1044,12 @@
         if (pts.length > 0) {
           const tip = pts[pts.length - 1];
           ctx.beginPath();
-          ctx.arc(tip.x, tip.y, 7, 0, Math.PI * 2);
+          ctx.arc(tip.x, tip.y, 12, 0, Math.PI * 2);
+          ctx.strokeStyle = "#3de8c4";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(tip.x, tip.y, 6, 0, Math.PI * 2);
           ctx.fillStyle = "#ffffff";
           ctx.fill();
         }
@@ -974,6 +1064,16 @@
     }
 
     showMenu(false, false);
+    // Preload model & attempt camera start automatically where browser policy allows
+    ensureHandModel()
+      .then(() => {
+        if (!cameraReady) setCamStatus("Ready — tap Enable Camera & Play");
+        return startCamera();
+      })
+      .catch((err) => {
+        console.error(err);
+        setCamStatus("Failed to load MediaPipe model (check internet)", true);
+      });
     requestAnimationFrame(tick);
   </script>
 </body>

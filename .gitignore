@@ -1,5 +1,6 @@
-# Temporary files
+# Temporary & local SSL files
 *.tmp
+.ssl_*.pem
 
 # Python & virtual environments
 __pycache__/

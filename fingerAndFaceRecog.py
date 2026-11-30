@@ -963,9 +963,16 @@ def main() -> None:
                         total_fingers += fingers
 
                         tip = hand_landmarks[8]
-                        fingertips.append((int(tip.x * width), int(tip.y * height)))
+                        tip_px = (int(tip.x * width), int(tip.y * height))
+                        fingertips.append(tip_px)
 
-                        if current_mode == "monitor":
+                        if solid_view:
+                            # Subtle hand silhouette on solid background so camera finger tracking is clearly visible
+                            pts = [(int(lm.x * width), int(lm.y * height)) for lm in hand_landmarks]
+                            for conn in hand_connections:
+                                cv2.line(frame, pts[conn.start], pts[conn.end], (65, 85, 110), 2, cv2.LINE_AA)
+                            cv2.circle(frame, tip_px, 12, (255, 225, 100), 2, cv2.LINE_AA)
+                        elif current_mode == "monitor":
                             mp_drawing.draw_landmarks(
                                 image=frame,
                                 landmark_list=hand_landmarks,
